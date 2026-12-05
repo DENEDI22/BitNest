@@ -1,5 +1,8 @@
 const token = new URLSearchParams(window.location.search).get('token');
 const API_URL = window.location.origin;
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+const describeRemaining = n => n === 1 ? '1 file' : `${n} files`;
 
 const loadingState = document.getElementById('loadingState');
 const uploadView = document.getElementById('uploadView');
@@ -68,7 +71,7 @@ function uploadFile(file) {
                 const current = parseInt(remainingEl.textContent);
                 if (!isNaN(current) && current > 0) {
                     const newRemaining = current - 1;
-                    remainingEl.textContent = `${newRemaining} uploads remaining`;
+                    remainingEl.textContent = describeRemaining(newRemaining);
                     if (newRemaining <= 0) {
                         // Slot is now full — transition to slot full view
                         setVisible(uploadView, false);
@@ -110,20 +113,14 @@ async function loadMetadata() {
             return;
         }
 
-        // Populate context card
-        document.getElementById('slotHeading').textContent = data.description || 'Upload Files';
+        // The label the owner gave the slot is the page title; without one the title is generic.
+        document.getElementById('slotHeading').textContent = data.description || 'Send files';
         document.getElementById('ownerUsername').textContent = data.ownerUsername;
-        document.getElementById('createdAt').textContent = new Date(data.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-        document.getElementById('expiresAt').textContent = new Date(data.expiresAt).toLocaleString();
-
-        if (data.description) {
-            document.getElementById('slotDescription').textContent = data.description;
-            setVisible(document.getElementById('metaDescription'), true);
-        }
+        document.getElementById('createdAt').textContent = dateFormat.format(new Date(data.createdAt));
+        document.getElementById('expiresAt').textContent = dateTimeFormat.format(new Date(data.expiresAt));
 
         if (data.maxFileCount !== null) {
-            const remaining = data.maxFileCount - data.uploadCount;
-            document.getElementById('remainingCount').textContent = `${remaining} uploads remaining`;
+            document.getElementById('remainingCount').textContent = describeRemaining(data.maxFileCount - data.uploadCount);
             setVisible(document.getElementById('metaRemaining'), true);
         }
 

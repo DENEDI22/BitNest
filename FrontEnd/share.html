@@ -4,20 +4,19 @@
 <head>
     <meta charset="utf-8">
     <title>Download File — BitNest Cloud</title>
-    <script src="share.js" defer></script>
-    <link rel="stylesheet" href="style.css">
+    <script src="share.js?v=20261205.2" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261205.2">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
 <body>
     <main class="app" role="main">
-        <header class="app-header">
+        <header class="app-header public-header">
             <div class="brand">
-                <div class="brand-mark" aria-hidden="true">BN</div>
-                <div class="brand-text">
-                    <h1>BitNest Cloud</h1>
-                    <p class="subtitle">Secure file sharing</p>
-                </div>
+                <span class="brand-home">
+                    <span class="brand-mark" aria-hidden="true">BN</span>
+                    <span class="brand-text"><h1>BitNest</h1></span>
+                </span>
             </div>
         </header>
 
@@ -27,32 +26,26 @@
         </section>
 
         <section id="downloadView" class="view-hidden" aria-label="File download">
-            <section class="card">
-                <div class="card-header">
-                    <div>
-                        <h2 id="fileName"></h2>
-                        <p class="muted" id="fileSize"></p>
-                    </div>
-                </div>
-                <div class="share-meta">
-                    <span class="share-meta-label">Expires</span>
-                    <span class="share-meta-value" id="expiresAt"></span>
-                </div>
+            <section class="card public-card">
+                <p class="public-intro">A file was shared with you</p>
+                <h2 class="public-title" id="fileName"></h2>
+                <dl class="share-meta">
+                    <div><dt>Size</dt><dd id="fileSize"></dd></div>
+                    <div><dt>Link expires</dt><dd id="expiresAt"></dd></div>
+                </dl>
                 <div class="share-actions">
-                    <button id="downloadBtn" class="primary">Download File</button>
+                    <button id="downloadBtn" class="primary" type="button">Download file</button>
                 </div>
-
             </section>
         </section>
 
         <section id="expiredView" class="view-hidden" aria-label="Link expired">
             <section class="card error-card">
                 <div class="card-header">
-                    <h2>Link No Longer Valid</h2>
-                    <p class="muted">This link has expired or been revoked.</p>
+                    <h2>This link no longer works</h2>
                 </div>
                 <div class="error-content">
-                    <p>If you need access to this file, contact the person who shared it with you.</p>
+                    <p>It has expired or was revoked. Ask the person who shared it for a new link.</p>
                 </div>
             </section>
         </section>

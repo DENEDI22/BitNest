@@ -43,7 +43,7 @@ public class FrontendAccessFlowTests
                 assert.equal(pending[0].options.method || 'GET', 'GET');
                 assert.equal(pending[0].options.headers.get('Authorization'), 'Bearer ' + tokens.accessToken);
                 await respond(200, []);
-                assert.match(element('adminUserList').innerHTML, /No users found/);
+                assert.match(element('adminUserList').innerHTML, /No users yet/);
             } else {
                 assert.equal(requests.some(r => r.path.startsWith('/admin')), false);
             }

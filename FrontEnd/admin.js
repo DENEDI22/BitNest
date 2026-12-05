@@ -150,7 +150,7 @@ function renderAdminUserList(users) {
     const list = document.getElementById("adminUserList");
     list.innerHTML = "";
     if (!Array.isArray(users) || users.length === 0) {
-        list.innerHTML = "<li class='admin-user-item'><p class='muted'>No users found.</p></li>";
+        list.innerHTML = "<li class='empty-state'>No users yet. Create the first account above.</li>";
         return;
     }
     users.forEach(user => {
@@ -165,7 +165,7 @@ function renderAdminUserList(users) {
         name.textContent = user.username;
 
         const role = document.createElement("span");
-        role.className = "admin-user-role";
+        role.className = user.isAdmin ? "admin-user-role is-admin" : "admin-user-role";
         role.textContent = user.isAdmin ? "Admin" : "User";
 
         const status = document.createElement("span");
@@ -185,7 +185,7 @@ function renderAdminUserList(users) {
         actions.className = "admin-user-actions";
 
         const quotaBtn = document.createElement("button");
-        quotaBtn.className = "admin-action-button";
+        quotaBtn.className = "ghost admin-action-button";
         quotaBtn.textContent = "Set quota";
         quotaBtn.onclick = () => setUserQuota(user);
         actions.appendChild(quotaBtn);
@@ -197,7 +197,7 @@ function renderAdminUserList(users) {
             actions.appendChild(note);
         } else {
             const btn = document.createElement("button");
-            btn.className = "admin-action-button";
+            btn.className = "danger admin-action-button";
             btn.textContent = "Disable";
             btn.onclick = () => disableUser(user.id, user.username);
             actions.appendChild(btn);
@@ -211,17 +211,21 @@ function renderAdminUserList(users) {
 
 const BYTES_PER_GB = 1024 * 1024 * 1024;
 
+// Same format as the Files page: 512 B, 1.5 KB, 118 KB, 4.7 GB.
 function formatBytes(bytes) {
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < BYTES_PER_GB) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    return `${(bytes / BYTES_PER_GB).toFixed(2)} GB`;
+    if (!(bytes >= 1024)) return `${Math.max(0, Math.round(bytes || 0))} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return `${value.toFixed(value < 10 ? 1 : 0).replace(/\.0$/, "")} ${units[unit]}`;
 }
 
 function describeStorage(user) {
     const used = formatBytes(user.usedBytes || 0);
     return typeof user.storageQuotaBytes === "number"
-        ? `${used} of ${formatBytes(user.storageQuotaBytes)}`
-        : `${used} · no limit`;
+        ? (user.storageQuotaBytes === 0 ? `${used}, uploads blocked` : `${used} of ${formatBytes(user.storageQuotaBytes)}`)
+        : `${used}, no limit`;
 }
 
 async function setUserQuota(user) {

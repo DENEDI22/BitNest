@@ -260,6 +260,17 @@ function renderStorageUsage() {
             ? `Used ${formatFileSize(authState.usedBytes)} (no storage limit)`
             : `Used ${formatFileSize(authState.usedBytes)} of ${formatFileSize(authState.storageQuotaBytes)}`;
     }
+    const meter = document.getElementById("storageMeter");
+    const fill = document.getElementById("storageMeterFill");
+    if (meter && fill) {
+        const quota = authState.storageQuotaBytes;
+        setViewVisible(meter, quota !== null);
+        if (quota !== null) {
+            const ratio = quota > 0 ? Math.min(1, authState.usedBytes / quota) : 1;
+            fill.style.width = `${(ratio * 100).toFixed(1)}%`;
+            meter.dataset.level = ratio >= 0.9 ? "full" : "ok";
+        }
+    }
     const hint = document.getElementById("uploadLimitHint");
     if (hint) {
         hint.textContent = authState.maxUploadBytes === null
@@ -392,12 +403,14 @@ async function logout() {
 
 // ─── Files ────────────────────────────────────────────────────────────────────
 
+// One decimal below 10 units, none above: 512 B, 1.5 KB, 118 KB, 4.7 GB.
 function formatFileSize(bytes) {
-    if (bytes === 0) return "0 bytes";
-    if (bytes < 1024) return `${bytes} bytes`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`;
-    if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (!(bytes >= 1024)) return `${Math.max(0, Math.round(bytes || 0))} B`;
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = bytes / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return `${value.toFixed(value < 10 ? 1 : 0).replace(/\.0$/, "")} ${units[unit]}`;
 }
 
 function splitFileName(fileName) {
@@ -410,6 +423,7 @@ async function loadFiles(page) {
     const list = document.getElementById("fileList");
     if (!list) return;
     list.innerHTML = "";
+    renderPager(page, null);
 
     const response = await fetch(`${API_URL}/Storage/${page}`, { method: "GET", headers: authHeaders() });
 
@@ -427,6 +441,13 @@ async function loadFiles(page) {
         if (!response.ok) return;
         data = await readJsonSafe(response);
         if (!Array.isArray(data)) return;
+    }
+
+    renderPager(page, data.length);
+    const empty = document.getElementById("filesEmpty");
+    if (empty) {
+        empty.textContent = page === 1 ? "No files here yet. Drop one above to upload it." : "No more files.";
+        setViewVisible(empty, data.length === 0);
     }
 
     data.forEach(f => {
@@ -449,6 +470,12 @@ async function loadFiles(page) {
 
         fileNameContainer.appendChild(nameSpan);
         fileNameContainer.appendChild(extSpan);
+        if (f.IsOwner !== true) {
+            const sharedTag = document.createElement("span");
+            sharedTag.className = "tag";
+            sharedTag.textContent = "Shared with you";
+            fileNameContainer.appendChild(sharedTag);
+        }
 
         const sizeSpan = document.createElement("span");
         sizeSpan.className = "file-size";
@@ -462,12 +489,13 @@ async function loadFiles(page) {
 
         const downloadButton = document.createElement("button");
         downloadButton.textContent = "Download";
+        downloadButton.className = "ghost";
         files.set(f.Id, f);
         downloadButton.addEventListener("click", () => downloadFile(f.Id));
 
         const shareButton = document.createElement("button");
         shareButton.textContent = "Share";
-        shareButton.className = "share-btn";
+        shareButton.className = "ghost share-btn";
         shareButton.addEventListener("click", () => openShareModal(f.Id, f.FileName));
 
         fileControls.appendChild(downloadButton);
@@ -477,6 +505,7 @@ async function loadFiles(page) {
         if (f.IsOwner === true) {
             const deleteButton = document.createElement("button");
             deleteButton.textContent = "Delete";
+            deleteButton.className = "danger";
             deleteButton.addEventListener("click", () => deleteFile(f.Id));
             fileControls.appendChild(deleteButton);
         }
@@ -508,6 +537,20 @@ async function downloadFile(fileId) {
     // and displays native download progress. Token passed as query param since
     // browser navigation cannot set Authorization headers.
     window.location.href = `${API_URL}/Storage/download/${fileId}?token=${encodeURIComponent(authState.accessToken)}`;
+}
+
+const PAGE_SIZE = 50;
+
+// pageCount is the number of files on the page, or null while it is loading.
+function renderPager(page, pageCount) {
+    const indicator = document.getElementById("pageIndicator");
+    if (indicator) indicator.textContent = `Page ${page}`;
+    const prev = document.getElementById("prevPageButton");
+    if (prev) prev.disabled = page <= 1;
+    const next = document.getElementById("nextPageButton");
+    if (next) next.disabled = pageCount !== null && pageCount < PAGE_SIZE;
+    const pager = indicator && indicator.parentElement;
+    if (pager) setViewVisible(pager, !(page === 1 && pageCount !== null && pageCount < PAGE_SIZE));
 }
 
 async function nextPage() {
@@ -657,6 +700,7 @@ function setupShareModalEvents() {
             if (btn.dataset.hours) expiry.setHours(expiry.getHours() + parseInt(btn.dataset.hours));
             else if (btn.dataset.days) expiry.setDate(expiry.getDate() + parseInt(btn.dataset.days));
             document.getElementById("customExpiryInput").value = toLocalInputValue(expiry);
+            document.querySelectorAll(".preset-btn").forEach(other => other.setAttribute("aria-pressed", String(other === btn)));
         });
     });
 
@@ -703,7 +747,7 @@ function setupShareModalEvents() {
         navigator.clipboard.writeText(input.value);
         const btn = document.getElementById("copyGeneratedLinkBtn");
         btn.textContent = "Copied!";
-        setTimeout(() => btn.textContent = "Copy to Clipboard", 2000);
+        setTimeout(() => btn.textContent = "Copy", 2000);
     });
 
     document.getElementById("cancelShareBtn").addEventListener("click", () => {

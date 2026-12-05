@@ -63,7 +63,7 @@ public class LinksPageTests
         await respond(200, tokens);
         await respond(200, { id: 7, isAdmin: false });
         await respondTo('GET', '/api/sharepoint/links', 500, {});
-        assert.match(element('linksListContainer').textContent, /Failed to load links\./);
+        assert.match(element('linksListContainer').textContent, /Links could not be loaded/);
         """, persistedSession: true);
 
     [Fact]

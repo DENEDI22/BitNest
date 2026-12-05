@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>Admin — BitNest Cloud</title>
-    <script src="admin.js?v=20261205" defer></script>
-    <link rel="stylesheet" href="style.css">
+    <script src="admin.js?v=20261205.2" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261205.2">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -13,15 +13,15 @@
     <main class="app" role="main">
         <header class="app-header">
             <div class="brand">
-                <div class="brand-mark" aria-hidden="true">BN</div>
-                <div class="brand-text">
-                    <h1>BitNest Cloud</h1>
-                    <p class="subtitle">Admin Panel</p>
-                </div>
-                <nav class="header-nav" id="headerNav">
-                    <a href="index.html" class="ghost" role="button">Files</a>
-                    <a href="links.html" class="ghost" role="button">Links</a>
-                    <button class="ghost" id="logoutButton" type="button">Sign out</button>
+                <a class="brand-home" href="index.html">
+                    <span class="brand-mark" aria-hidden="true">BN</span>
+                    <span class="brand-text"><h1>BitNest</h1></span>
+                </a>
+                <nav class="header-nav" id="headerNav" aria-label="Main">
+                    <a href="index.html" class="nav-link">Files</a>
+                    <a href="links.html" class="nav-link">Links</a>
+                    <a href="admin.html" class="nav-link" aria-current="page">Admin</a>
+                    <button class="ghost nav-signout" id="logoutButton" type="button">Sign out</button>
                 </nav>
             </div>
         </header>
@@ -34,15 +34,15 @@
         <section id="appContainer" class="view-hidden">
             <section class="card admin-card" aria-label="Admin">
                 <div class="card-header">
-                    <h2>Admin Panel</h2>
-                    <p class="muted">Manage users and system settings.</p>
-                </div>
-
-                <div class="admin-section">
-                    <h3>Users</h3>
-                    <div class="admin-actions">
-                        <button class="primary" id="showCreateUserBtn">Create User</button>
+                    <div>
+                        <h2>Users</h2>
+                        <p class="muted">Create accounts, set storage quotas and disable access.</p>
                     </div>
+                    <div class="admin-actions">
+                        <button class="primary" id="showCreateUserBtn" type="button">Create user</button>
+                    </div>
+                </div>
+                <div class="admin-section">
 
                     <div id="createUserForm" class="admin-form view-hidden">
                         <form class="admin-form-content">
@@ -72,11 +72,10 @@
             <section id="accessDeniedView" class="view-hidden" aria-label="Access Denied">
                 <section class="card error-card">
                     <div class="card-header">
-                        <h2>Access Denied</h2>
-                        <p class="muted">You don't have permission to access this area.</p>
+                        <h2>Admins only</h2>
                     </div>
                     <div class="error-content">
-                        <p>Admin access is required to view this page.</p>
+                        <p>This page needs an administrator account. Ask your administrator if you need access.</p>
                     </div>
                     <div class="error-actions">
                         <a href="index.html" class="primary" role="button">Back to files</a>

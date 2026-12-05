@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>Links — BitNest Cloud</title>
-    <script src="links.js?v=20260323" defer></script>
-    <link rel="stylesheet" href="style.css">
+    <script src="links.js?v=20261205.2" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261205.2">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -13,15 +13,15 @@
     <main class="app" role="main">
         <header class="app-header">
             <div class="brand">
-                <div class="brand-mark" aria-hidden="true">BN</div>
-                <div class="brand-text">
-                    <h1>BitNest Cloud</h1>
-                    <p class="subtitle">Active share links</p>
-                </div>
-                <nav class="header-nav" id="headerNav">
-                    <a href="index.html" class="ghost" role="button">Files</a>
-                    <a href="admin.html" class="ghost" id="adminLink" role="button" style="display:none">Admin</a>
-                    <button class="ghost" id="logoutButton" type="button">Sign out</button>
+                <a class="brand-home" href="index.html">
+                    <span class="brand-mark" aria-hidden="true">BN</span>
+                    <span class="brand-text"><h1>BitNest</h1></span>
+                </a>
+                <nav class="header-nav" id="headerNav" aria-label="Main">
+                    <a href="index.html" class="nav-link">Files</a>
+                    <a href="links.html" class="nav-link" aria-current="page">Links</a>
+                    <a href="admin.html" class="nav-link" id="adminLink" style="display:none">Admin</a>
+                    <button class="ghost nav-signout" id="logoutButton" type="button">Sign out</button>
                 </nav>
             </div>
         </header>
@@ -35,8 +35,8 @@
             <section class="card">
                 <div class="card-header">
                     <div>
-                        <h2>Active Share Links</h2>
-                        <p class="muted">Links you have created. Revoke any link to stop access immediately.</p>
+                        <h2>Share links</h2>
+                        <p class="muted">Download links and upload slots you created. Revoking one stops it working at once.</p>
                     </div>
                     <button class="ghost" id="newUploadSlotBtn" type="button">New upload slot</button>
                 </div>
@@ -53,7 +53,7 @@
                             <input type="datetime-local" id="uploadSlotCustomExpiry">
                         </div>
                         <div class="field">
-                            <span>Label (optional)</span>
+<span>Label, shown to uploaders (optional)</span>
                             <input type="text" id="uploadSlotDescription" placeholder="e.g. Photos from the event">
                         </div>
                         <div class="field">
@@ -72,10 +72,12 @@
                         </div>
                     </div>
                 </div>
-                <div id="uploadSlotResult" class="view-hidden" style="padding:16px">
-                    <p class="success">Upload slot created.</p>
-                    <input type="text" class="generatedLinkUrl" id="generatedSlotUrl" readonly>
-                    <button class="ghost copy-url-btn" id="copySlotUrlBtn" type="button">Copy URL</button>
+                <div id="uploadSlotResult" class="generated-link view-hidden">
+                    <p class="success">Upload slot created. Send this link to the people who should upload files.</p>
+                    <div class="copy-row">
+                        <input type="text" class="generatedLinkUrl" id="generatedSlotUrl" readonly>
+                        <button class="ghost copy-url-btn" id="copySlotUrlBtn" type="button">Copy URL</button>
+                    </div>
                 </div>
                 <div id="linksListContainer">
                     <!-- Populated by loadLinks() -->

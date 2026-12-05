@@ -24,18 +24,53 @@ public class MainPageFileFlowTests
         assert.equal(rows.length, 2);
         assert.equal(rows[0].querySelector('.file-name').textContent, 'report.final');
         assert.equal(rows[0].querySelector('.file-extension').textContent, '.pdf');
-        assert.equal(rows[0].querySelector('.file-size').textContent, '1.50 KB');
+        assert.equal(rows[0].querySelector('.file-size').textContent, '1.5 KB');
         assert.equal(rows[1].querySelector('.file-name').textContent, 'README');
         assert.equal(rows[1].querySelector('.file-extension').textContent, '');
-        assert.equal(rows[1].querySelector('.file-size').textContent, '0 bytes');
-        assert.equal(element('storageUsage').textContent, 'Used 2.00 KB of 1.00 MB');
-        assert.equal(element('uploadLimitHint').textContent, 'Up to 4.00 KB per file');
+        assert.equal(rows[1].querySelector('.file-size').textContent, '0 B');
+        // Files someone else owns are labelled; owned files are not.
+        assert.equal(rows[0].querySelector('.tag'), null);
+        assert.equal(rows[1].querySelector('.tag').textContent, 'Shared with you');
+        assert.equal(element('storageUsage').textContent, 'Used 2 KB of 1 MB');
+        assert.equal(hidden('storageMeter'), false);
+        assert.equal(element('storageMeterFill').style.width, '0.2%');
+        assert.equal(element('uploadLimitHint').textContent, 'Up to 4 KB per file');
+        // A single short page needs no pager.
+        assert.equal(element('pageIndicator').textContent, 'Page 1');
+        assert.equal(element('prevPageButton').disabled, true);
+        assert.equal(element('nextPageButton').disabled, true);
+        assert.equal(hidden('filesEmpty'), true);
         """);
 
     [Fact]
     public Task Storage_usage_without_limits_says_so() => Run(SignedIn(me: "{ id: 7, isAdmin: false, usedBytes: 0 }") + """
-        assert.equal(element('storageUsage').textContent, 'Used 0 bytes (no storage limit)');
+        assert.equal(element('storageUsage').textContent, 'Used 0 B (no storage limit)');
+        assert.equal(hidden('storageMeter'), true);
         assert.equal(element('uploadLimitHint').textContent, 'Any file size');
+        """);
+
+    [Fact]
+    public Task Storage_meter_warns_when_the_quota_is_nearly_full() => Run(SignedIn(me: "{ id: 7, usedBytes: 950, storageQuotaBytes: 1000 }") + """
+        assert.equal(element('storageMeterFill').style.width, '95.0%');
+        assert.equal(element('storageMeter').dataset.level, 'full');
+        """);
+
+    [Fact]
+    public Task Pager_shows_the_page_and_enables_only_possible_moves() => Run(SignedIn() + """
+        const fullPage = Array.from({ length: 50 }, (_, i) => ({ Id: i + 1, FileName: `f${i}.txt`, Size: 1, IsOwner: true }));
+        await window.nextPage();
+        assert.equal(element('pageIndicator').textContent, 'Page 2');
+        await respond(200, fullPage);
+        assert.equal(element('prevPageButton').disabled, false);
+        assert.equal(element('nextPageButton').disabled, false);
+        assert.equal(hidden('filesEmpty'), true);
+
+        await window.nextPage();
+        await respond(200, []);
+        assert.equal(element('pageIndicator').textContent, 'Page 3');
+        assert.equal(element('nextPageButton').disabled, true);
+        assert.equal(hidden('filesEmpty'), false);
+        assert.equal(element('filesEmpty').textContent, 'No more files.');
         """);
 
     [Fact]
@@ -56,7 +91,7 @@ public class MainPageFileFlowTests
         await respond(200, { id: 7, isAdmin: false, usedBytes: 512, storageQuotaBytes: 1048576 });
         assert.equal(element('fileList').children.length, 1);
         assert.equal(element('fileList').querySelector('.file-name').textContent, 'README');
-        assert.equal(element('storageUsage').textContent, 'Used 512 bytes of 1.00 MB');
+        assert.equal(element('storageUsage').textContent, 'Used 512 B of 1 MB');
         assert.equal(hidden('filesView'), false);
         assert.deepEqual(alerts, []);
         """);
@@ -128,7 +163,7 @@ public class MainPageFileFlowTests
         await respond(200, [{ Id: 3, FileName: 'notes.txt', Size: 100, IsOwner: true }]);
         await respond(200, { id: 7, isAdmin: false, usedBytes: 2148, storageQuotaBytes: 1048576, maxUploadBytes: 4096 });
         assert.equal(element('fileList').querySelector('.file-name').textContent, 'notes');
-        assert.equal(element('storageUsage').textContent, 'Used 2.10 KB of 1.00 MB');
+        assert.equal(element('storageUsage').textContent, 'Used 2.1 KB of 1 MB');
         assert.deepEqual(alerts, []);
         """);
 
@@ -159,8 +194,8 @@ public class MainPageFileFlowTests
         """);
 
     [Theory]
-    [InlineData("{ id: 7, usedBytes: 0, maxUploadBytes: 4096 }", 5000, "This file is too large. The limit is 4.00 KB per file.")]
-    [InlineData("{ id: 7, usedBytes: 1046528, storageQuotaBytes: 1048576 }", 4000, "Not enough space in your storage quota: 1022.00 KB of 1.00 MB used.")]
+    [InlineData("{ id: 7, usedBytes: 0, maxUploadBytes: 4096 }", 5000, "This file is too large. The limit is 4 KB per file.")]
+    [InlineData("{ id: 7, usedBytes: 1046528, storageQuotaBytes: 1048576 }", 4000, "Not enough space in your storage quota: 1022 KB of 1 MB used.")]
     public Task Upload_over_known_limits_is_refused_before_sending(string me, int size, string expectedAlert) =>
         Run(SignedIn(me: me) + $$"""
         element('fileInput').files = [fakeFile('big.bin', {{size}})];

@@ -39,9 +39,8 @@ public class PublicUploadPageTests
         assert.equal(element('slotHeading').textContent, 'Event photos');
         assert.equal(element('ownerUsername').textContent, 'alice');
         assert.equal(element('createdAt').textContent, 'Dec 1, 2026');
-        assert.equal(element('slotDescription').textContent, 'Event photos');
-        assert.equal(hidden('metaDescription'), false);
-        assert.equal(element('remainingCount').textContent, '3 uploads remaining');
+        assert.equal(hidden('metaDescription'), true); // The label is the title; it is not repeated.
+        assert.equal(element('remainingCount').textContent, '3 files');
         assert.equal(hidden('metaRemaining'), false);
         """);
 
@@ -49,7 +48,7 @@ public class PublicUploadPageTests
     public Task Slot_without_description_or_limit_hides_those_rows() => Run($$"""
         await respondTo('GET', '{{ApiPath}}', 200, {{Slot(description: "null", maxFileCount: "null", uploadCount: 9)}});
         assert.equal(hidden('uploadView'), false);
-        assert.equal(element('slotHeading').textContent, 'Upload Files');
+        assert.equal(element('slotHeading').textContent, 'Send files');
         assert.equal(hidden('metaDescription'), true);
         assert.equal(hidden('metaRemaining'), true);
         """);
@@ -100,7 +99,7 @@ public class PublicUploadPageTests
         assert.equal(hidden('successMessage'), false);
         assert.equal(hidden('errorMessage'), true);
         assert.equal(element('fileInput').value, '');
-        assert.equal(element('remainingCount').textContent, '2 uploads remaining');
+        assert.equal(element('remainingCount').textContent, '2 files');
         assert.equal(hidden('uploadView'), false);
         await runTimers();
         assert.equal(hidden('successMessage'), true, 'success message clears itself');
@@ -109,7 +108,7 @@ public class PublicUploadPageTests
     [Fact]
     public Task Last_allowed_upload_switches_to_slot_full_view() => Run($$"""
         await respond(200, {{Slot(uploadCount: 4)}});
-        assert.equal(element('remainingCount').textContent, '1 uploads remaining');
+        assert.equal(element('remainingCount').textContent, '1 file');
         {{SelectFile}}
         await respondXhr(200, { message: 'File received' });
         assert.equal(hidden('uploadView'), true);
@@ -139,7 +138,7 @@ public class PublicUploadPageTests
         assert.equal(hidden('uploadView'), false);
         assert.equal(hidden('progressContainer'), true);
         assert.equal(element('dropzone').classList.contains('uploading'), false);
-        assert.equal(element('remainingCount').textContent, '3 uploads remaining');
+        assert.equal(element('remainingCount').textContent, '3 files');
         element('fileInput').dispatch('change');
         assert.equal(hidden('errorMessage'), true, 'a new attempt clears the error');
         await respondXhr(200, {});

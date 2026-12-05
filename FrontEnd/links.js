@@ -126,6 +126,11 @@ function setVisible(el, visible) {
 
 // ─── Links logic ─────────────────────────────────────────────────────────────
 
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+function formatDate(value) { return dateFormat.format(new Date(value)); }
+function formatDateTime(value) { return dateTimeFormat.format(new Date(value)); }
+
 function escapeHtml(str) {
     const div = document.createElement("div");
     div.textContent = str;
@@ -134,16 +139,16 @@ function escapeHtml(str) {
 
 async function loadLinks() {
     const container = document.getElementById("linksListContainer");
-    container.innerHTML = '<p class="muted" style="padding:20px">Loading...</p>';
+    container.innerHTML = '<p class="empty-state">Loading links...</p>';
 
     const response = await fetchWithAuth(`${API_URL}/api/sharepoint/links`);
     if (!response) return;
-    if (!response.ok) { container.innerHTML = '<p class="error" style="padding:20px">Failed to load links.</p>'; return; }
+    if (!response.ok) { container.innerHTML = '<p class="empty-state error">Links could not be loaded. Reload the page to try again.</p>'; return; }
 
     const links = await readJsonSafe(response);
 
     if (!links || links.length === 0) {
-        container.innerHTML = '<p class="empty-state">No active links. Share a file or create an upload slot to get started.</p>';
+        container.innerHTML = '<p class="empty-state">No active links. Share a file from the Files page, or create an upload slot.</p>';
         return;
     }
 
@@ -152,11 +157,11 @@ async function loadLinks() {
     table.innerHTML = `
         <thead>
             <tr>
-                <th>File Name</th>
+                <th>File or label</th>
                 <th>Type</th>
                 <th>Created</th>
                 <th>Expires</th>
-                <th>Actions</th>
+                <th aria-label="Actions"></th>
             </tr>
         </thead>
         <tbody>
@@ -166,12 +171,12 @@ async function loadLinks() {
                         ? (link.description ? escapeHtml(link.description) : '<span class="muted">\u2014</span>')
                         : escapeHtml(link.fileName || "\u2014")}</td>
                     <td>${link.linkType === "upload"
-                        ? '<span class="admin-user-role" style="background:rgba(165,242,31,0.1);color:var(--accent2)">Upload</span>'
-                        : '<span class="admin-user-role" style="background:rgba(58,254,192,0.1);color:var(--accent)">Download</span>'}</td>
-                    <td>${new Date(link.createdAt).toLocaleDateString()}</td>
-                    <td>${new Date(link.expiresAt).toLocaleString()}</td>
+                        ? '<span class="tag tag-upload">Upload</span>'
+                        : '<span class="tag tag-download">Download</span>'}</td>
+                    <td class="link-date">${formatDate(link.createdAt)}</td>
+                    <td class="link-date">${formatDateTime(link.expiresAt)}</td>
                     <td>
-                        <button class="copy-url-btn" data-url="${escapeHtml(link.shareUrl)}">Copy URL</button>
+                        <button class="ghost copy-url-btn" data-url="${escapeHtml(link.shareUrl)}">Copy URL</button>
                         <button class="revoke-btn" data-link-id="${link.id}">Revoke</button>
                     </td>
                 </tr>
@@ -236,8 +241,8 @@ document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn
     btn.addEventListener("click", () => {
         const hours = parseInt(btn.dataset.hours);
         selectedSlotExpiry = new Date(Date.now() + hours * 3600000);
-        document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn").forEach(b => b.style.borderColor = "");
-        btn.style.borderColor = "var(--accent)";
+        document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
+        btn.setAttribute("aria-pressed", "true");
         const d = selectedSlotExpiry;
         const pad = n => String(n).padStart(2, '0');
         document.getElementById("uploadSlotCustomExpiry").value =
@@ -248,7 +253,7 @@ document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn
 document.getElementById("uploadSlotCustomExpiry").addEventListener("change", e => {
     if (e.target.value) {
         selectedSlotExpiry = new Date(e.target.value);
-        document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn").forEach(b => b.style.borderColor = "");
+        document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
     }
 });
 
@@ -256,15 +261,15 @@ document.getElementById("uploadSlotCustomExpiry").addEventListener("change", e =
 document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(btn => {
     btn.addEventListener("click", () => {
         selectedSlotCount = parseInt(btn.dataset.count);
-        document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(b => b.style.borderColor = "");
-        btn.style.borderColor = "var(--accent)";
+        document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
+        btn.setAttribute("aria-pressed", "true");
         document.getElementById("uploadSlotCustomCount").value = btn.dataset.count;
     });
 });
 
 document.getElementById("uploadSlotCustomCount").addEventListener("input", e => {
     selectedSlotCount = parseInt(e.target.value);
-    document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(b => b.style.borderColor = "");
+    document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
 });
 
 // Create slot submission
@@ -303,8 +308,8 @@ document.getElementById("createSlotBtn").addEventListener("click", async () => {
     // Reset form state
     selectedSlotExpiry = null;
     selectedSlotCount = null;
-    document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn").forEach(b => b.style.borderColor = "");
-    document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(b => b.style.borderColor = "");
+    document.getElementById("uploadSlotExpiryPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
+    document.getElementById("uploadSlotCountPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
     document.getElementById("uploadSlotDescription").value = "";
     document.getElementById("uploadSlotCustomExpiry").value = "";
     document.getElementById("uploadSlotCustomCount").value = "";

@@ -27,8 +27,8 @@ public class PublicSharePageTests
         assert.equal(hidden('downloadView'), false);
         assert.equal(hidden('expiredView'), true);
         assert.equal(element('fileName').textContent, 'photo.jpg');
-        assert.equal(element('fileSize').textContent, '2.0 KB');
-        assert.equal(element('expiresAt').textContent, new Date('2026-12-31T10:00:00Z').toLocaleString());
+        assert.equal(element('fileSize').textContent, '2 KB');
+        assert.equal(element('expiresAt').textContent, new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date('2026-12-31T10:00:00Z')));
         element('downloadBtn').click();
         assert.equal(window.location.href, 'http://localhost:3000{{ApiPath}}/download');
         assert.equal(pending.length, 0, 'download is a navigation, not a fetch');

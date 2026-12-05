@@ -4,20 +4,19 @@
 <head>
     <meta charset="utf-8">
     <title>Upload Files — BitNest Cloud</title>
-    <script src="upload.js" defer></script>
-    <link rel="stylesheet" href="style.css">
+    <script src="upload.js?v=20261205.2" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261205.2">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
 <body>
     <main class="app" role="main">
-        <header class="app-header">
+        <header class="app-header public-header">
             <div class="brand">
-                <div class="brand-mark" aria-hidden="true">BN</div>
-                <div class="brand-text">
-                    <h1>BitNest Cloud</h1>
-                    <p class="subtitle">Secure file sharing</p>
-                </div>
+                <span class="brand-home">
+                    <span class="brand-mark" aria-hidden="true">BN</span>
+                    <span class="brand-text"><h1>BitNest</h1></span>
+                </span>
             </div>
         </header>
 
@@ -29,40 +28,19 @@
 
         <!-- Upload view (valid, non-full slot) -->
         <section id="uploadView" class="view-hidden" aria-label="Upload files">
-            <!-- Context card -->
-            <section class="card">
-                <div class="card-header">
-                    <div>
-                        <h2 id="slotHeading">Upload Files</h2>
-                    </div>
-                </div>
-                <div class="share-meta" id="metaSharedBy">
-                    <span class="share-meta-label">Shared by</span>
-                    <span class="share-meta-value" id="ownerUsername"></span>
-                </div>
-                <div class="share-meta" id="metaCreated">
-                    <span class="share-meta-label">Created</span>
-                    <span class="share-meta-value" id="createdAt"></span>
-                </div>
-                <div class="share-meta" id="metaExpires">
-                    <span class="share-meta-label">Expires</span>
-                    <span class="share-meta-value" id="expiresAt"></span>
-                </div>
-                <div class="share-meta view-hidden" id="metaDescription">
-                    <span class="share-meta-label">Description</span>
-                    <span class="share-meta-value" id="slotDescription"></span>
-                </div>
-                <div class="share-meta view-hidden" id="metaRemaining">
-                    <span class="share-meta-label">Remaining</span>
-                    <span class="share-meta-value" id="remainingCount"></span>
-                </div>
-            </section>
+            <section class="card public-card">
+                <p class="public-intro"><span id="ownerUsername"></span> asked you to send files</p>
+                <h2 class="public-title" id="slotHeading">Send files</h2>
+                <p class="view-hidden" id="metaDescription"><span id="slotDescription"></span></p>
+                <dl class="share-meta">
+                    <div id="metaCreated"><dt>Created</dt><dd id="createdAt"></dd></div>
+                    <div id="metaExpires"><dt>Link expires</dt><dd id="expiresAt"></dd></div>
+                    <div class="view-hidden" id="metaRemaining"><dt>Uploads left</dt><dd id="remainingCount"></dd></div>
+                </dl>
 
-            <!-- Dropzone card -->
-            <section class="card">
                 <div class="upload-row" id="dropzone">
                     <input type="file" class="file-input-hidden" id="fileInput">
-                    <div class="file-picker-title">Drop a file here or click to browse</div>
+                    <div class="file-picker-title">Drop a file here or choose one</div>
                     <div class="file-picker-hint">One file at a time</div>
                 </div>
                 <div class="upload-progress view-hidden" id="progressContainer">
@@ -80,11 +58,10 @@
         <section id="expiredView" class="view-hidden" aria-label="Link expired">
             <section class="card error-card">
                 <div class="card-header">
-                    <h2>Link No Longer Valid</h2>
-                    <p class="muted">This link has expired or been revoked.</p>
+                    <h2>This link no longer works</h2>
                 </div>
                 <div class="error-content">
-                    <p>Contact the person who shared it with you.</p>
+                    <p>It has expired or was revoked. Ask the person who sent it for a new link.</p>
                 </div>
             </section>
         </section>
@@ -93,11 +70,10 @@
         <section id="slotFullView" class="view-hidden" aria-label="Upload slot full">
             <section class="card error-card">
                 <div class="card-header">
-                    <h2>Upload Slot Full</h2>
-                    <p class="muted">This upload slot is full.</p>
+                    <h2>No uploads left on this link</h2>
                 </div>
                 <div class="error-content">
-                    <p>Contact the person who shared this link if you need to send more files.</p>
+                    <p>All the files this link allows have been sent. Ask the person who sent it if you need to send more.</p>
                 </div>
             </section>
         </section>

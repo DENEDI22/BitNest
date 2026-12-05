@@ -12,12 +12,17 @@ function setVisible(el, visible) {
     el.classList.toggle('view-visible', visible);
 }
 
+// Same format as the signed-in pages: 512 B, 1.5 KB, 118 KB, 4.7 GB.
 function formatFileSize(bytes) {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    if (bytes < 1024 * 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-    return (bytes / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+    if (!(bytes >= 1024)) return `${Math.max(0, Math.round(bytes || 0))} B`;
+    const units = ['KB', 'MB', 'GB', 'TB'];
+    let value = bytes / 1024;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+    return `${value.toFixed(value < 10 ? 1 : 0).replace(/\.0$/, '')} ${units[unit]}`;
 }
+
+const dateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 function showExpiredView() {
     setVisible(loadingState, false);
@@ -36,7 +41,7 @@ async function loadFileMetadata() {
 
         document.getElementById('fileName').textContent = data.fileName;
         document.getElementById('fileSize').textContent = formatFileSize(data.fileSize);
-        document.getElementById('expiresAt').textContent = new Date(data.expiresAt).toLocaleString();
+        document.getElementById('expiresAt').textContent = dateTimeFormat.format(new Date(data.expiresAt));
 
         setVisible(loadingState, false);
         setVisible(downloadView, true);

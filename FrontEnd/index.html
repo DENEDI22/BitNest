@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>BitNest Cloud</title>
-    <script src="main.js?v=20261205" defer></script>
-    <link rel="stylesheet" href="style.css">
+    <script src="main.js?v=20261205.2" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261205.2">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -13,23 +13,23 @@
     <main class="app" role="main">
         <header class="app-header">
             <div class="brand">
-                <div class="brand-mark" aria-hidden="true">BN</div>
-                <div class="brand-text">
-                    <h1>BitNest Cloud</h1>
-                    <p class="subtitle">Upload, browse, and download files.</p>
-                </div>
-                <nav class="header-nav view-hidden" id="headerNav">
-                    <a href="admin.html" class="ghost" id="adminLink" role="button" style="display:none">Admin</a>
-                    <a href="links.html" class="ghost" id="linksNavButton" role="button">Links</a>
-                    <button class="ghost" id="logoutButton" type="button">Sign out</button>
+                <a class="brand-home" href="index.html">
+                    <span class="brand-mark" aria-hidden="true">BN</span>
+                    <span class="brand-text"><h1>BitNest</h1></span>
+                </a>
+                <nav class="header-nav view-hidden" id="headerNav" aria-label="Main">
+                    <a href="index.html" class="nav-link" aria-current="page">Files</a>
+                    <a href="links.html" class="nav-link" id="linksNavButton">Links</a>
+                    <a href="admin.html" class="nav-link" id="adminLink" style="display:none">Admin</a>
+                    <button class="ghost nav-signout" id="logoutButton" type="button">Sign out</button>
                 </nav>
             </div>
         </header>
 
         <section class="card auth-container view-hidden" id="authContainer" aria-label="Authentication">
             <div class="card-header auth-header">
-                <h2>Welcome back</h2>
-                <p class="muted">Sign in to open your file space.</p>
+                <h2>Sign in to BitNest</h2>
+                <p class="muted">Your files, on your own server.</p>
             </div>
 
             <form id="authForm" class="auth-form" novalidate>
@@ -60,17 +60,21 @@
         <section class="app-shell view-hidden" id="appContainer" aria-label="File application">
             <!-- Files View -->
             <section id="filesView" aria-label="Files">
-                <section class="card upload-card" aria-label="Upload">
-                    <div class="card-header">
-                        <h2>Upload</h2>
-                        <p class="muted">Choose a file and upload it to BitNest.</p>
-                        <p class="muted storage-usage" id="storageUsage"></p>
+                <section class="card files-card" aria-label="Files">
+                    <div class="files-header">
+                        <h2>Files</h2>
+                        <div class="storage" aria-live="polite">
+                            <p class="storage-usage" id="storageUsage"></p>
+                            <div class="meter view-hidden" id="storageMeter" role="presentation">
+                                <span class="meter-fill" id="storageMeterFill"></span>
+                            </div>
+                        </div>
                     </div>
 
                     <label class="upload-row drop-zone" for="fileInput" id="dropZone">
                         <input type="file" id="fileInput" class="file-input-hidden">
-                        <span class="file-picker-title">Drop file here or click to select</span>
-                        <span class="file-picker-hint" id="uploadLimitHint">Any size supported by the API</span>
+                        <span class="file-picker-title">Drop a file here or choose one</span>
+                        <span class="file-picker-hint" id="uploadLimitHint">Any file size</span>
                     </label>
 
                     <div class="upload-status">
@@ -82,21 +86,15 @@
                         </div>
                         <div class="loader" id="uploadIndicator" role="status" aria-live="polite" aria-label="Uploading"></div>
                     </div>
-                </section>
-
-                <section class="card files-card" aria-label="Files">
-                    <div class="card-header files-header">
-                        <div>
-                            <h2>Files</h2>
-                            <p class="muted">Showing the current page of stored files.</p>
-                        </div>
-                        <div class="pager">
-                            <button class="ghost" onclick="prevPage()" type="button">Previous</button>
-                            <button class="ghost" onclick="nextPage()" type="button">Next</button>
-                        </div>
-                    </div>
 
                     <ul id="fileList" aria-live="polite"></ul>
+                    <p class="empty-state view-hidden" id="filesEmpty">No files here yet. Drop one above to upload it.</p>
+
+                    <nav class="pager" aria-label="Pages">
+                        <button class="ghost" id="prevPageButton" onclick="prevPage()" type="button" disabled>Previous</button>
+                        <span class="page-indicator" id="pageIndicator">Page 1</span>
+                        <button class="ghost" id="nextPageButton" onclick="nextPage()" type="button">Next</button>
+                    </nav>
                 </section>
             </section>
 
@@ -104,11 +102,10 @@
             <section id="accessDeniedView" class="view-hidden" aria-label="Access Denied">
                 <section class="card error-card">
                     <div class="card-header">
-                        <h2>Access Denied</h2>
-                        <p class="muted">You don't have permission to access this area.</p>
+                        <h2>Admins only</h2>
                     </div>
                     <div class="error-content">
-                        <p>Admin access is required to view this page. If you believe you should have access, please contact your administrator.</p>
+                        <p>This page needs an administrator account. Ask your administrator if you need access.</p>
                     </div>
                     <div class="error-actions">
                         <button class="primary" onclick="showFilesView()">Back to files</button>
@@ -120,11 +117,10 @@
             <section id="file404View" class="view-hidden" aria-label="File Not Found">
                 <section class="card error-card">
                     <div class="card-header">
-                        <h2>File Not Found</h2>
-                        <p class="muted">The file you're looking for doesn't exist or is not accessible.</p>
+                        <h2>File not found</h2>
                     </div>
                     <div class="error-content">
-                        <p>This file may have been deleted, moved, or you may not have access to it. Your session remains active.</p>
+                        <p>It was deleted, or you no longer have access to it. You're still signed in.</p>
                     </div>
                     <div class="error-actions">
                         <button class="primary" onclick="showFilesView()">Back to files</button>
@@ -139,32 +135,39 @@
         </section>
 
         <!-- Share Link Modal -->
-        <div id="shareLinkModal" class="modal" style="display:none;">
+        <div id="shareLinkModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
             <div class="modal-content">
-                <h3>Create Share Link</h3>
-                <p>File: <span id="shareFileName"></span></p>
+                <h3 id="shareModalTitle">Share a download link</h3>
+                <p class="modal-file" id="shareFileName"></p>
 
-                <label>Expires in:</label>
-                <div class="expiry-presets">
-                    <button class="preset-btn" data-hours="1">1 hour</button>
-                    <button class="preset-btn" data-hours="24">24 hours</button>
-                    <button class="preset-btn" data-days="7">7 days</button>
-                    <button class="preset-btn" data-days="30">30 days</button>
+                <div class="field">
+                    <span>Link expires in</span>
+                    <div class="expiry-presets">
+                        <button class="preset-btn" type="button" data-hours="1">1 hour</button>
+                        <button class="preset-btn" type="button" data-hours="24">24 hours</button>
+                        <button class="preset-btn" type="button" data-days="7">7 days</button>
+                        <button class="preset-btn" type="button" data-days="30">30 days</button>
+                    </div>
                 </div>
 
-                <label>Or custom expiry:</label>
-                <input type="datetime-local" id="customExpiryInput" />
+                <label class="field" for="customExpiryInput">
+                    <span>Or pick a date and time</span>
+                    <input type="datetime-local" id="customExpiryInput" />
+                </label>
 
-                <div class="modal-actions">
-                    <button id="createLinkBtn" class="primary">Create Link</button>
-                    <button id="cancelShareBtn">Cancel</button>
-                </div>
                 <p id="shareErrorMsg" class="auth-message hidden" data-tone="error" role="alert"></p>
 
-                <div id="generatedLinkContainer" style="display:none;">
-                    <p class="success">Link created! Copy it now — it won't be shown again.</p>
-                    <input type="text" id="generatedLinkUrl" readonly />
-                    <button id="copyGeneratedLinkBtn">Copy to Clipboard</button>
+                <div class="modal-actions">
+                    <button id="createLinkBtn" class="primary" type="button">Create link</button>
+                    <button id="cancelShareBtn" class="ghost" type="button">Close</button>
+                </div>
+
+                <div id="generatedLinkContainer" class="generated-link" style="display:none;">
+                    <p class="success">Link created. Copy it now: it won't be shown again.</p>
+                    <div class="copy-row">
+                        <input type="text" id="generatedLinkUrl" readonly />
+                        <button id="copyGeneratedLinkBtn" class="ghost" type="button">Copy</button>
+                    </div>
                 </div>
             </div>
         </div>
