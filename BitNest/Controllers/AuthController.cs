@@ -3,6 +3,7 @@ using BitNest.DTOs.Auth;
 using BitNest.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace BitNest.Controllers;
 
@@ -11,19 +12,39 @@ namespace BitNest.Controllers;
 public class AuthController : ControllerBase
 {
     private readonly AuthService authService;
+    private readonly IConfiguration configuration;
 
-    public AuthController(AuthService authService)
+    public AuthController(AuthService authService, IConfiguration configuration)
     {
         this.authService = authService;
+        this.configuration = configuration;
     }
 
+    // Self-registration is off unless the operator enables it (ALLOW_SIGNUP / Auth:AllowSignup).
+    private bool SignupEnabled => configuration.GetValue("Auth:AllowSignup", false);
+
+    /// <summary>Public settings the sign-in page needs before anyone is authenticated.</summary>
+    [HttpGet("config")]
+    public IActionResult Config() => Ok(new { signupEnabled = SignupEnabled });
+
+    [EnableRateLimiting(AuthRateLimiting.CredentialsPolicy)]
     [HttpPost("signup")]
     public async Task<IActionResult> Signup([FromBody] AuthCredentialRequestDto request)
     {
+        if (!SignupEnabled)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new AuthErrorDto
+            {
+                Code = "signup_disabled",
+                Message = "Sign-up is disabled. Ask an administrator for an account."
+            });
+        }
+
         var result = await authService.Signup(request);
         return ToActionResult(result);
     }
 
+    [EnableRateLimiting(AuthRateLimiting.CredentialsPolicy)]
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromBody] AuthCredentialRequestDto request)
     {

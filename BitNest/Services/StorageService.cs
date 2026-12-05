@@ -27,21 +27,6 @@ public class StorageService
         this.sharingClient = sharingClient;
     }
 
-    
-    
-    public async Task<string> GetFilesAsJson(int pageNumber)
-    {
-        var fileMetadataDtos = await ctx.Files
-            .OrderBy(x => x.Id)
-            .Skip((pageNumber - 1) * 50)
-            .Take(50)
-            .Where(x => !x.IsDeleted && x.IsUploaded && x.ContentHash != "")
-            .Select(x => new FileMetadataDTO { FileName = x.Name, Id = x.Id, Size = x.Size })
-            .ToListAsync();
-        return JsonSerializer.Serialize(
-            fileMetadataDtos);
-    }
-
     public async Task<string> UploadFile(
         IFormFile formFile,
         string fileName,
@@ -51,6 +36,9 @@ public class StorageService
         Guid? incomingUploadId = null,
         string? expectedHash = null)
     {
+        // Fail before streaming anything to disk when the size is already known to be over quota.
+        await EnsureWithinQuotaAsync(ownerUserId, formFile.Length, cancellationToken);
+
         var temporaryFile = Path.Combine(temporaryPath, $"{Guid.NewGuid():N}.upload");
         try
         {
@@ -110,6 +98,15 @@ public class StorageService
                 }
             }
 
+            // Re-check under a per-user row lock so parallel uploads cannot jointly overshoot the quota.
+            await using var transaction = ctx.Database.IsRelational()
+                ? await ctx.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+            if (transaction != null)
+                await ctx.Database.ExecuteSqlInterpolatedAsync(
+                    $"SELECT 1 FROM \"Users\" WHERE \"Id\" = {ownerUserId} FOR UPDATE", cancellationToken);
+            await EnsureWithinQuotaAsync(ownerUserId, formFile.Length, cancellationToken);
+
             ctx.Files.Add(new FileMetadata
             {
                 Name = fileName,
@@ -121,8 +118,13 @@ public class StorageService
                 IncomingUploadId = incomingUploadId
             });
             await ctx.SaveChangesAsync(cancellationToken);
+            if (transaction != null) await transaction.CommitAsync(cancellationToken);
 
             return fileName;
+        }
+        catch (StorageQuotaExceededException)
+        {
+            throw;
         }
         catch (Exception exception)
         {
@@ -133,6 +135,29 @@ public class StorageService
         {
             if (File.Exists(temporaryFile)) File.Delete(temporaryFile);
         }
+    }
+
+    /// <summary>Bytes counted against a user's quota: the logical size of every non-deleted file they own.</summary>
+    public Task<long> GetUsedBytesAsync(int userId, CancellationToken cancellationToken = default) =>
+        ctx.Files.Where(x => x.OwnerUserId == userId && !x.IsDeleted && x.IsUploaded)
+            .SumAsync(x => x.Size, cancellationToken);
+
+    public Task<Dictionary<int, long>> GetUsedBytesByUserAsync(CancellationToken cancellationToken = default) =>
+        ctx.Files.Where(x => !x.IsDeleted && x.IsUploaded && x.OwnerUserId != null)
+            .GroupBy(x => x.OwnerUserId!.Value)
+            .Select(g => new { UserId = g.Key, Used = g.Sum(x => x.Size) })
+            .ToDictionaryAsync(x => x.UserId, x => x.Used, cancellationToken);
+
+    private async Task EnsureWithinQuotaAsync(int userId, long additionalBytes, CancellationToken cancellationToken)
+    {
+        var quota = await ctx.Users.Where(x => x.Id == userId)
+            .Select(x => x.StorageQuotaBytes)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (quota is null) return;
+
+        var used = await GetUsedBytesAsync(userId, cancellationToken);
+        if (used + additionalBytes > quota.Value)
+            throw new StorageQuotaExceededException(used, quota.Value, additionalBytes);
     }
 
     public async Task<Stream> GetDownloadStreamAsync(int fileId)
@@ -171,7 +196,8 @@ public class StorageService
             {
                 FileName = x.Name,
                 Id = x.Id,
-                Size = x.Size
+                Size = x.Size,
+                IsOwner = x.OwnerUserId == currentUserId
             })
             .ToListAsync();
         return JsonSerializer.Serialize(fileMetadataDtos);
@@ -193,6 +219,10 @@ public class StorageService
         // Check if user has a grant
         return file.Grants.Any(g => g.GrantedUserId == currentUserId);
     }
+
+    public Task<bool> IsOwnerAsync(int fileId, int currentUserId) =>
+        ctx.Files.AnyAsync(x => x.Id == fileId && x.OwnerUserId == currentUserId
+                                && !x.IsDeleted && x.IsUploaded && x.ContentHash != "");
 
     private string GetObjectPath(string contentHash)
     {

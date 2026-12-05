@@ -11,7 +11,10 @@ const authState = {
     resolved: false,
     isAdmin: false,
     userId: 0,
-    tokenExpiresAt: 0
+    tokenExpiresAt: 0,
+    storageQuotaBytes: null,
+    usedBytes: 0,
+    maxUploadBytes: null
 };
 
 function parseJwtExpiry(token) {
@@ -78,7 +81,19 @@ function hideLoadingGate() {
     setViewVisible(authLoadingGate, false);
 }
 
+// Sign-up is enabled per deployment (ALLOW_SIGNUP); the button stays hidden until the API confirms it.
+let signupAvailability = null;
+function loadSignupAvailability() {
+    if (signupAvailability) return signupAvailability;
+    signupAvailability = fetch(`${API_URL}/auth/config`, { method: "GET" })
+        .then(response => (response.ok ? readJsonSafe(response) : null))
+        .then(config => setViewVisible(signupButton, Boolean(config && config.signupEnabled === true)))
+        .catch(() => { signupAvailability = null; });
+    return signupAvailability;
+}
+
 function showAuthView(message, tone) {
+    loadSignupAvailability();
     hideLoadingGate();
     setViewVisible(appContainer, false);
     setViewVisible(headerNav, false);
@@ -232,6 +247,30 @@ function applyMeData(meData) {
     authState.isAdmin = meData.isAdmin === true;
     authState.userId = meData.id || 0;
     if (adminLink) adminLink.style.display = authState.isAdmin ? "" : "none";
+    authState.storageQuotaBytes = typeof meData.storageQuotaBytes === "number" ? meData.storageQuotaBytes : null;
+    authState.usedBytes = typeof meData.usedBytes === "number" ? meData.usedBytes : 0;
+    authState.maxUploadBytes = typeof meData.maxUploadBytes === "number" ? meData.maxUploadBytes : null;
+    renderStorageUsage();
+}
+
+function renderStorageUsage() {
+    const usage = document.getElementById("storageUsage");
+    if (usage) {
+        usage.textContent = authState.storageQuotaBytes === null
+            ? `Used ${formatFileSize(authState.usedBytes)} (no storage limit)`
+            : `Used ${formatFileSize(authState.usedBytes)} of ${formatFileSize(authState.storageQuotaBytes)}`;
+    }
+    const hint = document.getElementById("uploadLimitHint");
+    if (hint) {
+        hint.textContent = authState.maxUploadBytes === null
+            ? "Any file size"
+            : `Up to ${formatFileSize(authState.maxUploadBytes)} per file`;
+    }
+}
+
+async function refreshStorageUsage() {
+    const response = await fetchCurrentUser();
+    if (response.ok) applyMeData(await response.json());
 }
 
 async function bootstrapAuthGate() {
@@ -431,13 +470,16 @@ async function loadFiles(page) {
         shareButton.className = "share-btn";
         shareButton.addEventListener("click", () => openShareModal(f.Id, f.FileName));
 
-        const deleteButton = document.createElement("button");
-        deleteButton.textContent = "Delete";
-        deleteButton.addEventListener("click", () => deleteFile(f.Id));
-
         fileControls.appendChild(downloadButton);
         fileControls.appendChild(shareButton);
-        fileControls.appendChild(deleteButton);
+
+        // Only the owner may delete; users who were granted access get no Delete button.
+        if (f.IsOwner === true) {
+            const deleteButton = document.createElement("button");
+            deleteButton.textContent = "Delete";
+            deleteButton.addEventListener("click", () => deleteFile(f.Id));
+            fileControls.appendChild(deleteButton);
+        }
 
         li.appendChild(fileInfo);
         li.appendChild(fileControls);
@@ -452,7 +494,12 @@ async function deleteFile(fileId) {
 
     if (response.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
     if (response.status === 404) { show404View(); return; }
-    if (response.ok) { loadCurrentPage(); } else { show404View(); }
+    if (response.status === 403) {
+        const body = await readJsonSafe(response);
+        alert(normalizeErrorMessage(body, "Only the owner can delete this file."));
+        return;
+    }
+    if (response.ok) { loadCurrentPage(); refreshStorageUsage(); } else { show404View(); }
 }
 
 async function downloadFile(fileId) {
@@ -490,6 +537,18 @@ async function uploadFile() {
     const file = fileInput.files && fileInput.files[0];
     if (!file) return;
 
+    // Checked again by the server; this only saves sending a file that will be refused.
+    if (authState.maxUploadBytes !== null && file.size > authState.maxUploadBytes) {
+        fileInput.value = "";
+        alert(`This file is too large. The limit is ${formatFileSize(authState.maxUploadBytes)} per file.`);
+        return;
+    }
+    if (authState.storageQuotaBytes !== null && authState.usedBytes + file.size > authState.storageQuotaBytes) {
+        fileInput.value = "";
+        alert(`Not enough space in your storage quota: ${formatFileSize(authState.usedBytes)} of ${formatFileSize(authState.storageQuotaBytes)} used.`);
+        return;
+    }
+
     const formData = new FormData();
     formData.append("formFile", file);
 
@@ -522,10 +581,18 @@ async function uploadFile() {
     xhr.onload = () => {
         resetUploadState();
         if (xhr.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
-        if (xhr.status >= 200 && xhr.status < 300) loadCurrentPage();
+        if (xhr.status >= 200 && xhr.status < 300) { loadCurrentPage(); refreshStorageUsage(); return; }
+        let body = null;
+        try { body = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+        if (xhr.status === 413 && !body) body = { message: "The file is larger than the server accepts." };
+        alert(normalizeErrorMessage(body, `Upload failed (HTTP ${xhr.status}).`));
     };
 
-    xhr.onerror = resetUploadState;
+    xhr.onerror = () => {
+        resetUploadState();
+        // Kestrel drops the connection when a body exceeds the size limit, which surfaces here.
+        alert("Upload failed. The file may exceed the server's size limit, or the connection was lost.");
+    };
     xhr.send(formData);
 }
 
@@ -552,6 +619,13 @@ function setupDropZone() {
 
 let currentShareFileId = null;
 
+// <input type="datetime-local"> holds local wall-clock time and is read back with new Date(value), which
+// parses it as local time; toISOString() would write UTC and shift the expiry by the timezone offset.
+function toLocalInputValue(date) {
+    const pad = n => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 function openShareModal(fileId, fileName) {
     currentShareFileId = fileId;
     document.getElementById("shareFileName").textContent = fileName;
@@ -562,11 +636,11 @@ function openShareModal(fileId, fileName) {
     // Set min to now (rounded up to the minute) so browser blocks past dates natively
     const now = new Date();
     now.setSeconds(0, 0);
-    document.getElementById("customExpiryInput").min = now.toISOString().slice(0, 16);
+    document.getElementById("customExpiryInput").min = toLocalInputValue(now);
 
     const defaultExpiry = new Date();
     defaultExpiry.setHours(defaultExpiry.getHours() + 24);
-    document.getElementById("customExpiryInput").value = defaultExpiry.toISOString().slice(0, 16);
+    document.getElementById("customExpiryInput").value = toLocalInputValue(defaultExpiry);
 }
 
 function setShareError(message) {
@@ -582,7 +656,7 @@ function setupShareModalEvents() {
             const expiry = new Date();
             if (btn.dataset.hours) expiry.setHours(expiry.getHours() + parseInt(btn.dataset.hours));
             else if (btn.dataset.days) expiry.setDate(expiry.getDate() + parseInt(btn.dataset.days));
-            document.getElementById("customExpiryInput").value = expiry.toISOString().slice(0, 16);
+            document.getElementById("customExpiryInput").value = toLocalInputValue(expiry);
         });
     });
 

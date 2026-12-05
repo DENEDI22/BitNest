@@ -669,6 +669,16 @@ a.primary:focus-visible {
     color: var(--danger);
 }
 
+.admin-user-storage {
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.storage-usage {
+    margin-top: 4px;
+    font-size: 13px;
+}
+
 .admin-user-actions {
     display: flex;
     gap: 8px;

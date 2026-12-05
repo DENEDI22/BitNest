@@ -11,10 +11,12 @@ namespace BitNest.Controllers;
 public class StorageController : ControllerBase
 {
     private readonly StorageService storageService;
+    private readonly StorageLimits limits;
 
-    public StorageController(StorageService storageService)
+    public StorageController(StorageService storageService, StorageLimits? limits = null)
     {
         this.storageService = storageService;
+        this.limits = limits ?? StorageLimits.Unlimited;
     }
 
     private int GetCurrentUserId()
@@ -27,14 +29,34 @@ public class StorageController : ControllerBase
         return userId;
     }
 
-    [RequestSizeLimit(long.MaxValue)]
+    // The request body limit is set globally on Kestrel from Storage:MaxUploadBytes (see Program.cs),
+    // so an oversized body is cut off while streaming instead of being buffered first.
     [HttpPost]
     public async Task<IActionResult> Upload([FromForm] IFormFile formFile)
     {
         var currentUserId = GetCurrentUserId();
-        var fileName =
-            await storageService.UploadFile(formFile, formFile.FileName, Path.GetExtension(formFile.FileName),
-                currentUserId, HttpContext.RequestAborted);
+        if (formFile is null)
+            return BadRequest(new { code = "missing_file", message = "No file was sent." });
+        if (limits.MaxUploadBytes is { } max && formFile.Length > max)
+            return StatusCode(StatusCodes.Status413PayloadTooLarge,
+                new { code = "file_too_large", message = $"Files may be at most {max} bytes.", maxUploadBytes = max });
+
+        string fileName;
+        try
+        {
+            fileName = await storageService.UploadFile(formFile, formFile.FileName,
+                Path.GetExtension(formFile.FileName), currentUserId, HttpContext.RequestAborted);
+        }
+        catch (StorageQuotaExceededException quota)
+        {
+            return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+            {
+                code = "quota_exceeded",
+                message = "Not enough storage space left in your quota.",
+                usedBytes = quota.UsedBytes,
+                quotaBytes = quota.QuotaBytes
+            });
+        }
         if (string.IsNullOrWhiteSpace(fileName))
         {
             return StatusCode(500, new { message = "Error uploading file" });
@@ -80,26 +102,17 @@ public class StorageController : ControllerBase
     public async Task<IActionResult> DeleteFile(int fileId)
     {
         var currentUserId = GetCurrentUserId();
-        
-        FileMetadata metadata;
-        try
-        {
-            metadata = await storageService.GetMetadataByIdAsync(fileId);
-        }
-        catch (Exception)
-        {
-            return NotFound();
-        }
 
-        // Check authorization
+        // Files the user cannot see at all stay indistinguishable from missing ones.
         if (!await storageService.CanAccessFileAsync(fileId, currentUserId))
-        {
             return NotFound();
-        }
-        
+
+        // Users with a grant may read a file, but only its owner may delete it.
+        if (!await storageService.IsOwnerAsync(fileId, currentUserId))
+            return StatusCode(StatusCodes.Status403Forbidden,
+                new { code = "not_owner", message = "Only the owner can delete this file." });
+
         await storageService.SafeDeleteFile(fileId);
         return NoContent();
     }
-    
-    
 }

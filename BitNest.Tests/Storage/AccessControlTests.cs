@@ -1,283 +1,221 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using BitNest.Controllers;
-using BitNest.Data;
+using System.Text;
+using System.Text.Json;
 using BitNest.DTOs;
 using BitNest.Models;
-using BitNest.Services;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.TestHost;
+using BitNest.Tests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Logging;
-using Microsoft.IdentityModel.Tokens;
 
 namespace BitNest.Tests.Storage;
 
 public class AccessControlTests
 {
-    [Fact]
-    public async Task File_list_includes_owner_and_granted_files_only()
+    private static Task GrantAsync(ApiTestHost host, TestUser owner, int fileId, TestUser grantee) =>
+        host.WithDbAsync(async db =>
+        {
+            db.FileGrants.Add(new FileGrant { FileId = fileId, GrantedUserId = grantee.Id, GrantedByUserId = owner.Id });
+            return await db.SaveChangesAsync();
+        });
+
+    private static async Task<List<FileMetadataDTO>> ListAsync(ApiTestHost host, TestUser user, int page = 1)
     {
-        await using var host = await StorageHost.StartAsync();
+        using var client = host.ClientFor(user);
+        var response = await client.GetAsync($"/Storage/{page}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<List<FileMetadataDTO>>())!;
+    }
 
-        var owner = await host.SignupAsync("owner-user", "password123");
-        var grantedUser = await host.SignupAsync("granted-user", "password123");
-        var unauthorizedUser = await host.SignupAsync("unauthorized-user", "password123");
+    private static IEnumerable<string> RevocationsSent(ApiTestHost host) =>
+        host.Sharing.Requests.Where(r => r.StartsWith("DELETE internal/files/"));
 
-        // Owner uploads a file
-        var fileId = await host.UploadFileAsync(owner, "test-file.txt");
+    [Fact]
+    public async Task Storage_requires_authentication()
+    {
+        await using var host = await ApiTestHost.StartAsync();
 
-        // Owner grants access to grantedUser
-        await host.GrantAccessAsync(owner, fileId, grantedUser.UserId);
-
-        // Unauthorized user lists files
-        host.Client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", unauthorizedUser.AccessToken);
-
-        var unauthorizedListResponse = await host.Client.GetAsync("/Storage/1");
-        Assert.Equal(HttpStatusCode.OK, unauthorizedListResponse.StatusCode);
-        var unauthorizedFiles = await unauthorizedListResponse.Content.ReadFromJsonAsync<List<FileMetadataDTO>>();
-        Assert.Empty(unauthorizedFiles);
-
-        // Granted user lists files
-        host.Client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", grantedUser.AccessToken);
-
-        var grantedListResponse = await host.Client.GetAsync("/Storage/1");
-        Assert.Equal(HttpStatusCode.OK, grantedListResponse.StatusCode);
-        var grantedFiles = await grantedListResponse.Content.ReadFromJsonAsync<List<FileMetadataDTO>>();
-        Assert.Single(grantedFiles);
-        Assert.Equal(fileId, grantedFiles[0].Id);
-
-        // Owner lists their own file
-        host.Client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", owner.AccessToken);
-
-        var ownerListResponse = await host.Client.GetAsync("/Storage/1");
-        Assert.Equal(HttpStatusCode.OK, ownerListResponse.StatusCode);
-        var ownerFiles = await ownerListResponse.Content.ReadFromJsonAsync<List<FileMetadataDTO>>();
-        Assert.Single(ownerFiles);
-        Assert.Equal(fileId, ownerFiles[0].Id);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/Storage/1")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync("/Storage/download/1")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.DeleteAsync("/Storage/1")).StatusCode);
     }
 
     [Fact]
-    public async Task Unauthorized_file_download_returns_404()
+    public async Task File_list_includes_owned_and_granted_files_only_and_marks_ownership()
     {
-        await using var host = await StorageHost.StartAsync();
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var grantee = await host.SignupAsync("granted-user");
+        var stranger = await host.SignupAsync("unauthorized-user");
+        var shared = await host.UploadFileAsync(owner, "shared.txt", "shared!");
+        var granteeOwn = await host.UploadFileAsync(grantee, "mine.txt");
+        await GrantAsync(host, owner, shared, grantee);
 
-        var owner = await host.SignupAsync("owner-user", "password123");
-        var unauthorizedUser = await host.SignupAsync("unauthorized-user", "password123");
+        Assert.Empty(await ListAsync(host, stranger));
 
-        var fileId = await host.UploadFileAsync(owner, "test-file.txt");
+        var ownerFiles = await ListAsync(host, owner);
+        var ownerFile = Assert.Single(ownerFiles);
+        Assert.Equal((shared, "shared.txt", 7L, true), (ownerFile.Id, ownerFile.FileName, ownerFile.Size, ownerFile.IsOwner));
 
-        host.Client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", unauthorizedUser.AccessToken);
-
-        var response = await host.Client.GetAsync($"/Storage/download/{fileId}");
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        var granteeFiles = await ListAsync(host, grantee);
+        Assert.Equal([(shared, false), (granteeOwn, true)], granteeFiles.Select(f => (f.Id, f.IsOwner)));
     }
 
     [Fact]
-    public async Task Unauthorized_file_delete_returns_404()
+    public async Task Owner_and_grantee_download_the_exact_bytes_others_get_404()
     {
-        await using var host = await StorageHost.StartAsync();
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var grantee = await host.SignupAsync("granted-user");
+        var stranger = await host.SignupAsync("unauthorized-user");
+        var fileId = await host.UploadFileAsync(owner, "report.txt", "exact content");
+        await GrantAsync(host, owner, fileId, grantee);
 
-        var owner = await host.SignupAsync("owner-user", "password123");
-        var unauthorizedUser = await host.SignupAsync("unauthorized-user", "password123");
+        foreach (var user in new[] { owner, grantee })
+        {
+            using var client = host.ClientFor(user);
+            var response = await client.GetAsync($"/Storage/download/{fileId}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("exact content", await response.Content.ReadAsStringAsync());
+            Assert.Equal("report.txt", response.Content.Headers.ContentDisposition?.FileName);
+        }
 
-        var fileId = await host.UploadFileAsync(owner, "test-file.txt");
-
-        host.Client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", unauthorizedUser.AccessToken);
-
-        var response = await host.Client.DeleteAsync($"/Storage/{fileId}");
-        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        using var strangerClient = host.ClientFor(stranger);
+        Assert.Equal(HttpStatusCode.NotFound, (await strangerClient.GetAsync($"/Storage/download/{fileId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await strangerClient.GetAsync("/Storage/download/9999")).StatusCode);
     }
 
-    private sealed class StorageHost : IAsyncDisposable
+    [Fact]
+    public async Task Browser_downloads_can_authenticate_with_a_token_query_parameter()
     {
-        private readonly WebApplication app;
-        private readonly string uploadsRoot;
-        private readonly AppDbContext dbContext;
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var fileId = await host.UploadFileAsync(owner, "report.txt", "via query");
 
-        private StorageHost(WebApplication app, string uploadsRoot, AppDbContext dbContext)
-        {
-            this.app = app;
-            this.uploadsRoot = uploadsRoot;
-            this.dbContext = dbContext;
-            Client = app.GetTestClient();
-        }
+        var response = await host.Client.GetAsync($"/Storage/download/{fileId}?token={Uri.EscapeDataString(owner.AccessToken)}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("via query", await response.Content.ReadAsStringAsync());
 
-        public HttpClient Client { get; }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.GetAsync($"/Storage/download/{fileId}?token=forged")).StatusCode);
+    }
 
-        public static async Task<StorageHost> StartAsync()
-        {
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
-            {
-                EnvironmentName = Environments.Development
-            });
+    [Fact]
+    public async Task Owner_delete_revokes_public_copies_then_hides_the_file()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var fileId = await host.UploadFileAsync(owner, "doomed.txt");
+        using var client = host.ClientFor(owner);
 
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Auth:Issuer"] = "bitnest",
-                ["Auth:Audience"] = "bitnest-client",
-                ["Auth:AccessTokenMinutes"] = "15",
-                ["Auth:SigningKey"] = "local-dev-signing-key-change-me-please-123456"
-            });
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/Storage/{fileId}")).StatusCode);
 
-            builder.WebHost.UseTestServer();
+        Assert.Equal([$"DELETE internal/files/{fileId}"], RevocationsSent(host));
+        Assert.Empty(await ListAsync(host, owner));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/Storage/download/{fileId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.DeleteAsync($"/Storage/{fileId}")).StatusCode);
+        Assert.True(await host.WithDbAsync(db => db.Files.Where(x => x.Id == fileId).Select(x => x.IsDeleted).SingleAsync()));
+    }
 
-            var databaseName = $"storage-tests-{Guid.NewGuid()}";
-            var uploadsRoot = Path.Combine(Path.GetTempPath(), "bitnest-storage-tests", Guid.NewGuid().ToString("N"));
+    [Fact]
+    public async Task Grantee_cannot_delete_the_owners_file()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var grantee = await host.SignupAsync("granted-user");
+        var fileId = await host.UploadFileAsync(owner, "keep.txt");
+        await GrantAsync(host, owner, fileId, grantee);
+        using var client = host.ClientFor(grantee);
 
-            AppDbContext? dbContextInstance = null;
+        var response = await client.DeleteAsync($"/Storage/{fileId}");
 
-            builder.Services.AddControllers().AddApplicationPart(typeof(StorageController).Assembly);
-            builder.Services.AddDbContext<AppDbContext>(options =>
-            {
-                options.UseInMemoryDatabase(databaseName);
-            });
-            builder.Services.AddScoped<StorageService>(x =>
-                new StorageService(
-                    x.GetRequiredService<AppDbContext>(),
-                    uploadsRoot,
-                    x.GetRequiredService<ILogger<StorageService>>()));
-            builder.Services.AddScoped<PasswordHasher>();
-            builder.Services.AddScoped<AuthService>();
-            builder.Services.AddScoped<JwtTokenService>();
-            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-                .AddJwtBearer(options =>
-                {
-                    options.TokenValidationParameters = new TokenValidationParameters
-                    {
-                        ValidateIssuer = true,
-                        ValidateAudience = true,
-                        ValidateLifetime = true,
-                        ValidateIssuerSigningKey = true,
-                        ValidIssuer = "bitnest",
-                        ValidAudience = "bitnest-client",
-                        IssuerSigningKey =
-                            new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes("local-dev-signing-key-change-me-please-123456")),
-                        ClockSkew = TimeSpan.Zero
-                    };
-                });
-            builder.Services.AddAuthorization();
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("not_owner", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.Empty(RevocationsSent(host));
+        Assert.Single(await ListAsync(host, owner));
+    }
 
-            var app = builder.Build();
-            app.UseAuthentication();
-            app.UseAuthorization();
-            app.MapControllers();
+    [Fact]
+    public async Task Unauthorized_delete_looks_like_a_missing_file()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var stranger = await host.SignupAsync("unauthorized-user");
+        var fileId = await host.UploadFileAsync(owner, "test-file.txt");
+        using var client = host.ClientFor(stranger);
 
-            await app.StartAsync();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.DeleteAsync($"/Storage/{fileId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.DeleteAsync("/Storage/9999")).StatusCode);
+        Assert.Empty(RevocationsSent(host));
+        Assert.Single(await ListAsync(host, owner));
+    }
 
-            // Get the db context instance
-            await using var scope = app.Services.CreateAsyncScope();
-            dbContextInstance = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.NotFound)]
+    public async Task Delete_fails_closed_with_503_when_sharing_does_not_confirm_revocation(HttpStatusCode sharingStatus)
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var fileId = await host.UploadFileAsync(owner, "still-here.txt");
+        host.Sharing.RevokeStatus = sharingStatus;
+        using var client = host.ClientFor(owner);
 
-            return new StorageHost(app, uploadsRoot, dbContextInstance!);
-        }
+        var response = await client.DeleteAsync($"/Storage/{fileId}");
 
-        public async Task<(int UserId, string AccessToken, string RefreshToken)> SignupAsync(string username, string password)
-        {
-            var response = await Client.PostAsJsonAsync("/auth/signup", new
-            {
-                username,
-                password,
-                rememberMe = true
-            });
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Contains("retry", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("message").GetString());
+        Assert.Single(await ListAsync(host, owner));
 
-            response.EnsureSuccessStatusCode();
-            var tokens = await response.Content.ReadFromJsonAsync<AuthTokens>();
-            Assert.NotNull(tokens);
+        host.Sharing.RevokeStatus = HttpStatusCode.NoContent;
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/Storage/{fileId}")).StatusCode);
+    }
 
-            var userId = await WithDbAsync(async db =>
-            {
-                var user = await db.Users.FirstAsync(x => x.NormalizedUsername == username);
-                return user.Id;
-            });
+    [Fact]
+    public async Task File_list_is_paged_by_50_in_upload_order()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        var other = await host.SignupAsync("other-user");
+        await host.UploadFileAsync(other, "not-mine.txt");
+        for (var i = 0; i < 51; i++)
+            Assert.Equal(HttpStatusCode.OK, (await host.UploadAsync(owner, [(byte)i], $"file-{i:D2}.bin")).StatusCode);
 
-            return (userId, tokens!.AccessToken, tokens.RefreshToken);
-        }
+        var first = await ListAsync(host, owner, 1);
+        var second = await ListAsync(host, owner, 2);
 
-        public async Task<int> UploadFileAsync((int UserId, string AccessToken, string RefreshToken) user, string fileName)
-        {
-            Client.DefaultRequestHeaders.Authorization =
-                new AuthenticationHeaderValue("Bearer", user.AccessToken);
+        Assert.Equal(Enumerable.Range(0, 50).Select(i => $"file-{i:D2}.bin"), first.Select(f => f.FileName));
+        Assert.Equal(["file-50.bin"], second.Select(f => f.FileName));
+        Assert.Empty(await ListAsync(host, owner, 3));
+        using var client = host.ClientFor(owner);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/Storage/0")).StatusCode);
+    }
 
-            var tempFile = Path.GetTempFileName();
-            File.WriteAllText(tempFile, "test content");
+    [Fact]
+    public async Task Upload_without_a_file_is_rejected()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
+        using var client = host.ClientFor(owner);
+        using var content = new MultipartFormDataContent { { new StringContent("not a file"), "other" } };
 
-            try
-            {
-                using var content = new MultipartFormDataContent();
-                using var fileStream = File.OpenRead(tempFile);
-                content.Add(new StreamContent(fileStream), "formFile", fileName);
+        var response = await client.PostAsync("/Storage", content);
 
-                var response = await Client.PostAsync("/Storage", content);
-                response.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("missing_file", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
+        Assert.False(await host.WithDbAsync(db => db.Files.AnyAsync()));
+    }
 
-                // Retrieve the uploaded file ID from the database
-                var fileId = await WithDbAsync(async db =>
-                {
-                    var file = await db.Files.FirstAsync(x => x.Name == fileName);
-                    return file.Id;
-                });
+    [Fact]
+    public async Task Uploaded_file_keeps_its_name_extension_owner_and_hash()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var owner = await host.SignupAsync("owner-user");
 
-                return fileId;
-            }
-            finally
-            {
-                File.Delete(tempFile);
-            }
-        }
+        var fileId = await host.UploadFileAsync(owner, "Quarterly Report.PDF", "pdf bytes");
 
-        public async Task GrantAccessAsync(
-            (int UserId, string AccessToken, string RefreshToken) owner,
-            int fileId,
-            int grantedUserId)
-        {
-            await WithDbAsync(async db =>
-            {
-                var grant = new FileGrant
-                {
-                    FileId = fileId,
-                    GrantedUserId = grantedUserId,
-                    GrantedByUserId = owner.UserId
-                };
-                db.FileGrants.Add(grant);
-                await db.SaveChangesAsync();
-                return true;
-            });
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await app.StopAsync();
-            await app.DisposeAsync();
-            Client.Dispose();
-            if (Directory.Exists(uploadsRoot))
-            {
-                Directory.Delete(uploadsRoot, true);
-            }
-        }
-
-        private async Task<T> WithDbAsync<T>(Func<AppDbContext, Task<T>> action)
-        {
-            await using var scope = app.Services.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            return await action(db);
-        }
-
-        private sealed class AuthTokens
-        {
-            public string AccessToken { get; set; } = string.Empty;
-            public string RefreshToken { get; set; } = string.Empty;
-        }
+        var file = await host.WithDbAsync(db => db.Files.SingleAsync(x => x.Id == fileId));
+        Assert.Equal(".PDF", file.Extention);
+        Assert.Equal(owner.Id, file.OwnerUserId);
+        Assert.Equal(Blake3.Hasher.Hash(Encoding.UTF8.GetBytes("pdf bytes")).ToString(), file.ContentHash);
     }
 }

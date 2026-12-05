@@ -6,3 +6,19 @@ riderModule.iml
 .env
 .env.*
 !.env.example
+
+# IDE and per-user settings
+.idea/
+.vscode/
+*.DotSettings.user
+*.user
+*.suo
+
+# Test and coverage output
+TestResults/
+*.trx
+coverage*.xml
+
+# OS files
+.DS_Store
+Thumbs.db

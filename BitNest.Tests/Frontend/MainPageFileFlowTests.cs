@@ -1,0 +1,219 @@
+namespace BitNest.Tests.Frontend;
+
+// File list, delete, pagination, upload, download and share-link flows of FrontEnd/main.js.
+public class MainPageFileFlowTests
+{
+    // Signs in from a persisted session and answers the first file-list request with `files`.
+    private static string SignedIn(string files = "[]",
+        string me = "{ id: 7, isAdmin: false, usedBytes: 2048, storageQuotaBytes: 1048576, maxUploadBytes: 4096 }") => $$"""
+        await respondTo('POST', '/auth/refresh', 200, tokens);
+        await respondTo('GET', '/auth/me', 200, {{me}});
+        await respondTo('GET', '/Storage/1', 200, {{files}});
+        """;
+
+    private const string TwoFiles = """
+        [{ Id: 1, FileName: 'report.final.pdf', Size: 1536, IsOwner: true },
+         { Id: 2, FileName: 'README', Size: 0, IsOwner: false }]
+        """;
+
+    private static Task Run(string assertions) => FrontendScript.Run("main", assertions, persistedSession: true);
+
+    [Fact]
+    public Task File_list_renders_names_sizes_and_storage_usage() => Run(SignedIn(TwoFiles) + """
+        const rows = element('fileList').children;
+        assert.equal(rows.length, 2);
+        assert.equal(rows[0].querySelector('.file-name').textContent, 'report.final');
+        assert.equal(rows[0].querySelector('.file-extension').textContent, '.pdf');
+        assert.equal(rows[0].querySelector('.file-size').textContent, '1.50 KB');
+        assert.equal(rows[1].querySelector('.file-name').textContent, 'README');
+        assert.equal(rows[1].querySelector('.file-extension').textContent, '');
+        assert.equal(rows[1].querySelector('.file-size').textContent, '0 bytes');
+        assert.equal(element('storageUsage').textContent, 'Used 2.00 KB of 1.00 MB');
+        assert.equal(element('uploadLimitHint').textContent, 'Up to 4.00 KB per file');
+        """);
+
+    [Fact]
+    public Task Storage_usage_without_limits_says_so() => Run(SignedIn(me: "{ id: 7, isAdmin: false, usedBytes: 0 }") + """
+        assert.equal(element('storageUsage').textContent, 'Used 0 bytes (no storage limit)');
+        assert.equal(element('uploadLimitHint').textContent, 'Any file size');
+        """);
+
+    [Fact]
+    public Task Delete_button_is_rendered_only_for_files_the_user_owns() => Run(SignedIn(TwoFiles) + """
+        const rows = element('fileList').children;
+        assert.deepEqual(buttonLabels(rows[0]), ['Download', 'Share', 'Delete']);
+        assert.deepEqual(buttonLabels(rows[1]), ['Download', 'Share']);
+        """);
+
+    [Fact]
+    public Task Successful_delete_reloads_the_list_and_storage_usage() => Run(SignedIn(TwoFiles) + """
+        button(element('fileList').children[0], 'Delete').click();
+        await tick();
+        assert.equal(header(pending[0], 'Authorization'), 'Bearer ' + tokens.accessToken);
+        await respondTo('DELETE', '/Storage/1', 204);
+        assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me']);
+        await respond(200, [{ Id: 2, FileName: 'README', Size: 0, IsOwner: false }]);
+        await respond(200, { id: 7, isAdmin: false, usedBytes: 512, storageQuotaBytes: 1048576 });
+        assert.equal(element('fileList').children.length, 1);
+        assert.equal(element('fileList').querySelector('.file-name').textContent, 'README');
+        assert.equal(element('storageUsage').textContent, 'Used 512 bytes of 1.00 MB');
+        assert.equal(hidden('filesView'), false);
+        assert.deepEqual(alerts, []);
+        """);
+
+    [Fact]
+    public Task Delete_forbidden_for_non_owner_shows_server_message_not_404_view() => Run(SignedIn(TwoFiles) + """
+        const deletion = deleteFile(2);
+        await tick();
+        await respondTo('DELETE', '/Storage/2', 403, { code: 'not_owner', message: 'Only the owner can delete this file.' });
+        await deletion;
+        assert.deepEqual(alerts, ['Only the owner can delete this file.']);
+        assert.equal(hidden('file404View'), true);
+        assert.equal(hidden('filesView'), false);
+        assert.equal(hidden('appContainer'), false);
+        assert.equal(element('fileList').children.length, 2, 'list is left as it was');
+        assert.equal(requests.length, 4, 'no reload after a refused delete');
+        """);
+
+    [Fact]
+    public Task Delete_forbidden_without_body_uses_owner_only_fallback_message() => Run(SignedIn(TwoFiles) + """
+        const deletion = deleteFile(2);
+        await tick();
+        await respondTo('DELETE', '/Storage/2', 403);
+        await deletion;
+        assert.deepEqual(alerts, ['Only the owner can delete this file.']);
+        assert.equal(hidden('file404View'), true);
+        """);
+
+    [Fact]
+    public Task Pagination_requests_next_and_previous_pages_and_never_goes_below_one() => Run(SignedIn() + """
+        const pageAfter = async action => {
+            await action();
+            const path = pending[0].path;
+            await respond(200, []);
+            return path;
+        };
+        assert.equal(await pageAfter(window.nextPage), '/Storage/2');
+        assert.equal(await pageAfter(window.nextPage), '/Storage/3');
+        assert.equal(await pageAfter(window.prevPage), '/Storage/2');
+        assert.equal(await pageAfter(window.prevPage), '/Storage/1');
+        assert.equal(await pageAfter(window.prevPage), '/Storage/1');
+        assert.ok(requests.slice(3).every(r => header(r, 'Authorization') === 'Bearer ' + tokens.accessToken));
+        """);
+
+    [Fact]
+    public Task Upload_posts_the_selected_file_shows_progress_and_reloads_on_success() => Run(SignedIn() + """
+        const file = fakeFile('notes.txt', 100);
+        element('fileInput').files = [file];
+        // Browsers fire both events for one selection; it must still upload once.
+        element('fileInput').dispatch('input');
+        element('fileInput').dispatch('change');
+        await runTimers();
+        assert.equal(xhrs.length, 1);
+        const xhr = xhrs[0];
+        assert.equal(xhr.method, 'POST');
+        assert.equal(xhr.path, '/Storage');
+        assert.equal(xhr.headers.Authorization, 'Bearer ' + tokens.accessToken);
+        assert.equal(xhr.body.get('formFile'), file);
+        assert.equal(element('dropZone').classList.contains('uploading'), true);
+        assert.equal(element('uploadProgress').classList.contains('hidden'), false);
+        xhr.upload.onprogress({ lengthComputable: true, loaded: 50, total: 100 });
+        assert.equal(element('uploadProgressText').textContent, 'Uploading 50%');
+        assert.equal(element('uploadProgressBar').style.width, '50%');
+        await respondXhr(200);
+        assert.equal(element('dropZone').classList.contains('uploading'), false);
+        assert.equal(element('uploadProgress').classList.contains('hidden'), true);
+        assert.equal(element('fileInput').value, '');
+        assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me']);
+        await respond(200, [{ Id: 3, FileName: 'notes.txt', Size: 100, IsOwner: true }]);
+        await respond(200, { id: 7, isAdmin: false, usedBytes: 2148, storageQuotaBytes: 1048576, maxUploadBytes: 4096 });
+        assert.equal(element('fileList').querySelector('.file-name').textContent, 'notes');
+        assert.equal(element('storageUsage').textContent, 'Used 2.10 KB of 1.00 MB');
+        assert.deepEqual(alerts, []);
+        """);
+
+    [Theory]
+    [InlineData("{ code: 'file_too_large', message: 'Files may be at most 4096 bytes.', maxUploadBytes: 4096 }", "Files may be at most 4096 bytes.")]
+    [InlineData("{ code: 'quota_exceeded', message: 'Not enough storage space left in your quota.', usedBytes: 2048, quotaBytes: 1048576 }", "Not enough storage space left in your quota.")]
+    [InlineData("'<html>413 Request Entity Too Large</html>'", "The file is larger than the server accepts.")]
+    public Task Upload_rejected_with_413_shows_the_reason_and_resets(string body, string expectedAlert) => Run(SignedIn() + $$"""
+        element('fileInput').files = [fakeFile('big.bin', 4000)];
+        element('fileInput').dispatch('change');
+        await runTimers();
+        await respondXhr(413, {{body}});
+        assert.deepEqual(alerts, [{{System.Text.Json.JsonSerializer.Serialize(expectedAlert)}}]);
+        assert.equal(element('dropZone').classList.contains('uploading'), false);
+        assert.equal(element('uploadProgress').classList.contains('hidden'), true);
+        assert.equal(element('fileInput').value, '');
+        assert.equal(hidden('appContainer'), false);
+        """);
+
+    [Fact]
+    public Task Upload_connection_drop_reports_possible_size_limit() => Run(SignedIn() + """
+        element('fileInput').files = [fakeFile('big.bin', 4000)];
+        element('fileInput').dispatch('change');
+        await runTimers();
+        await failXhr();
+        assert.deepEqual(alerts, ["Upload failed. The file may exceed the server's size limit, or the connection was lost."]);
+        assert.equal(element('dropZone').classList.contains('uploading'), false);
+        """);
+
+    [Theory]
+    [InlineData("{ id: 7, usedBytes: 0, maxUploadBytes: 4096 }", 5000, "This file is too large. The limit is 4.00 KB per file.")]
+    [InlineData("{ id: 7, usedBytes: 1046528, storageQuotaBytes: 1048576 }", 4000, "Not enough space in your storage quota: 1022.00 KB of 1.00 MB used.")]
+    public Task Upload_over_known_limits_is_refused_before_sending(string me, int size, string expectedAlert) =>
+        Run(SignedIn(me: me) + $$"""
+        element('fileInput').files = [fakeFile('big.bin', {{size}})];
+        element('fileInput').dispatch('change');
+        await runTimers();
+        assert.equal(xhrs.length, 0);
+        assert.deepEqual(alerts, [{{System.Text.Json.JsonSerializer.Serialize(expectedAlert)}}]);
+        assert.equal(element('fileInput').value, '');
+        """);
+
+    [Fact]
+    public Task Download_navigates_to_download_endpoint_with_access_token() => Run(SignedIn(TwoFiles) + """
+        button(element('fileList').children[1], 'Download').click();
+        await tick();
+        assert.equal(window.location.href,
+            'http://localhost:3000/Storage/download/2?token=' + encodeURIComponent(tokens.accessToken));
+        assert.equal(pending.length, 0, 'download is a navigation, not a fetch');
+        """);
+
+    [Theory]
+    [InlineData("UTC")]
+    [InlineData("Europe/Kyiv")]
+    [InlineData("America/Los_Angeles")]
+    public Task Share_link_preset_expiry_is_sent_as_the_chosen_duration_in_any_timezone(string timeZone) =>
+        Run(SignedIn(TwoFiles) + $$"""
+        process.env.TZ = '{{timeZone}}';
+        button(element('fileList').children[0], 'Share').click();
+        assert.equal(element('shareLinkModal').style.display, 'flex');
+        assert.equal(element('shareFileName').textContent, 'report.final.pdf');
+        document.querySelectorAll('.preset-btn').find(b => b.dataset.hours === '1').click();
+        const before = Date.now();
+        element('createLinkBtn').click();
+        await tick();
+        assert.equal(element('shareErrorMsg').textContent, '');
+        assert.equal(header(pending[0], 'Authorization'), 'Bearer ' + tokens.accessToken);
+        assert.equal(header(pending[0], 'Content-Type'), 'application/json');
+        const sent = JSON.parse(pending[0].options.body);
+        assert.equal(sent.fileId, 1);
+        const minutesAhead = (Date.parse(sent.expiresAt) - before) / 60000;
+        assert.ok(minutesAhead > 58 && minutesAhead <= 60, 'expiry should be ~1 hour ahead, was ' + minutesAhead + ' minutes');
+        await respondTo('POST', '/api/sharepoint/links', 201, { id: 9, url: 'https://public.example/share.html?token=t', expiresAt: sent.expiresAt });
+        assert.equal(element('generatedLinkUrl').value, 'https://public.example/share.html?token=t');
+        assert.equal(element('generatedLinkContainer').style.display, 'block');
+        """);
+
+    [Fact]
+    public Task Share_link_error_shows_server_message_in_modal() => Run(SignedIn(TwoFiles) + """
+        button(element('fileList').children[0], 'Share').click();
+        element('createLinkBtn').click();
+        await tick();
+        await respondTo('POST', '/api/sharepoint/links', 400, { message: 'Expiry date must be in the future.' });
+        assert.equal(element('shareErrorMsg').textContent, 'Expiry date must be in the future.');
+        assert.equal(element('shareErrorMsg').classList.contains('hidden'), false);
+        assert.equal(element('generatedLinkContainer').style.display, 'none');
+        """);
+}

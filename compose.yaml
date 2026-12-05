@@ -12,6 +12,11 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       ConnectionStrings__DefaultConnection: "Host=db;Database=bitnest;Username=bitnest;Password=${PRIVATE_DB_PASSWORD:?Set PRIVATE_DB_PASSWORD}"
       Auth__SigningKey: "${AUTH_SIGNING_KEY:?Set AUTH_SIGNING_KEY}"
+      Auth__AllowSignup: "${ALLOW_SIGNUP:-false}"
+      Storage__MaxUploadBytes: "${MAX_UPLOAD_BYTES:-10737418240}"
+      Storage__DefaultUserQuotaBytes: "${DEFAULT_USER_QUOTA_BYTES:-0}"
+      RateLimit__Auth__PermitLimit: "${AUTH_RATE_LIMIT_PER_MINUTE:-10}"
+      Network__TrustedProxyHops: "${TRUSTED_PROXY_HOPS:-1}"
       BITNEST_ADMIN_USER: "${BITNEST_ADMIN_USER:-admin}"
       BITNEST_ADMIN_PASS: "${BITNEST_ADMIN_PASS:?Set BITNEST_ADMIN_PASS}"
       UploadsPath: /app/data/storage

@@ -247,6 +247,9 @@ namespace BitNest.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<long?>("StorageQuotaBytes")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("Username")
                         .IsRequired()
                         .HasColumnType("text");

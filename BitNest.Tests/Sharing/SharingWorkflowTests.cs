@@ -7,9 +7,13 @@ using BitNest.Controllers;
 using BitNest.Models;
 using BitNest.Services;
 using BitNest.Sharing.Contracts;
+using BitNest.Tests.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using BitNest.Data;
 
 namespace BitNest.Tests.Sharing;
 
@@ -85,7 +89,10 @@ public class SharingWorkflowTests
         var slot = await service.CreateUploadSlotAsync(owner.Id, DateTime.UtcNow.AddHours(1), null, 1);
         Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(slot)}/download")).StatusCode);
         using var oversized = Upload(new byte[1024 * 1024 + 1]);
-        await Assert.ThrowsAsync<BadHttpRequestException>(() => fixture.Public.PostAsync($"api/share/{Token(slot)}/upload", oversized));
+        // Kestrel turns this into a 413 response; a test server surfaces the exception itself.
+        var tooLarge = await Assert.ThrowsAsync<BadHttpRequestException>(() =>
+            fixture.Public.PostAsync($"api/share/{Token(slot)}/upload", oversized));
+        Assert.Equal(413, tooLarge.StatusCode);
         await using var publicDb = fixture.PublicDb();
         Assert.Equal(0, (await publicDb.Links.SingleAsync()).UploadCount);
         Assert.Empty(await publicDb.Incoming.ToListAsync());
@@ -303,5 +310,63 @@ public class SharingWorkflowTests
         Assert.IsType<OkObjectResult>(await controller.GetLinks());
         Assert.IsType<NoContentResult>(await controller.RevokeLink(json.GetProperty("id").GetInt32()));
         Assert.IsType<NotFoundResult>(await controller.RevokeLink(999));
+    }
+
+    [PostgresFact]
+    public async Task Import_worker_pass_imports_good_uploads_keeps_failures_queued_and_retries_them()
+    {
+        await using var fixture = new SharingFixture();
+        await fixture.InitializeAsync();
+        await using var db = fixture.PrivateDb();
+        var active = User("active");
+        var disabled = User("disabled");
+        db.Users.AddRange(active, disabled);
+        await db.SaveChangesAsync();
+        var service = new SharepointLinkService(db, fixture.Storage(db), fixture.Client);
+        foreach (var (owner, content) in new[] { (disabled, "for disabled"), (active, "for active") })
+        {
+            var slot = await service.CreateUploadSlotAsync(owner.Id, DateTime.UtcNow.AddHours(1), null, 1);
+            using var form = Upload(Encoding.UTF8.GetBytes(content));
+            (await fixture.Public.PostAsync($"api/share/{Token(slot)}/upload", form)).EnsureSuccessStatusCode();
+        }
+        disabled.IsActive = false;
+        await db.SaveChangesAsync();
+
+        // The same scoped registrations the API uses, against the fixture's databases.
+        var services = new ServiceCollection()
+            .AddScoped(_ => fixture.PrivateDb())
+            .AddScoped(sp => fixture.Storage(sp.GetRequiredService<AppDbContext>()))
+            .AddScoped(_ => fixture.Client)
+            .AddScoped<SharingImporter>()
+            .BuildServiceProvider();
+        var worker = new SharingImportWorker(services.GetRequiredService<IServiceScopeFactory>(), NullLogger<SharingImportWorker>.Instance);
+
+        Assert.Equal(1, await worker.ImportPendingAsync(default));
+        var imported = await db.Files.AsNoTracking().SingleAsync();
+        Assert.Equal(active.Id, imported.OwnerUserId);
+        var queued = Assert.Single(await fixture.Client.GetAsync<List<IncomingResponse>>("internal/incoming"));
+        Assert.Equal(12, queued.FileSize); // "for disabled"
+
+        // Nothing new on a repeat pass; the failure stays queued and is not imported twice.
+        Assert.Equal(1, await worker.ImportPendingAsync(default));
+        Assert.Single(await db.Files.AsNoTracking().ToListAsync());
+
+        await db.Users.Where(x => x.Id == disabled.Id).ExecuteUpdateAsync(u => u.SetProperty(x => x.IsActive, true));
+        Assert.Equal(0, await worker.ImportPendingAsync(default));
+        Assert.Equal(2, await db.Files.AsNoTracking().CountAsync());
+        Assert.Empty(await fixture.Client.GetAsync<List<IncomingResponse>>("internal/incoming"));
+    }
+
+    [PostgresFact]
+    public async Task Responses_are_not_cached_and_send_no_referrer()
+    {
+        await using var fixture = new SharingFixture();
+        await fixture.InitializeAsync();
+
+        foreach (var response in new[] { await fixture.Public.GetAsync("api/share/unknown-token"), await fixture.Internal.GetAsync("internal/incoming") })
+        {
+            Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+            Assert.Equal("no-referrer", response.Headers.GetValues("Referrer-Policy").Single());
+        }
     }
 }

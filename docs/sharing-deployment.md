@@ -53,6 +53,30 @@ docker compose config --quiet
 docker compose up -d --build
 ```
 
+### Accounts, limits and quotas
+
+- `AUTH_SIGNING_KEY` is mandatory. The API refuses to start without it, with fewer
+  than 32 bytes, or with a value that was ever published in this repository. There
+  is no built-in development key; for `dotnet run` export `Auth__SigningKey`.
+- `ALLOW_SIGNUP` (default `false`) controls self-registration. When off, the
+  "Sign up" button is hidden and `POST /auth/signup` returns 403; admins create
+  accounts in the admin panel.
+- `MAX_UPLOAD_BYTES` (default 10 GiB, `0` = unlimited) caps a single private upload.
+  It is also the API's request-body limit, so oversized uploads are cut off while
+  streaming. Public slot uploads keep their own `Sharing:MaxUploadBytes`.
+- `DEFAULT_USER_QUOTA_BYTES` (default `0` = unlimited) is the quota given to new
+  accounts. The seeded admin and accounts that existed before quotas were introduced
+  have no limit. Admins change any user's quota in the admin panel ("Set quota", in
+  GB; empty = no limit). Usage is the total size of the user's non-deleted files;
+  identical content uploaded twice counts twice, although it is stored once. Files
+  imported from upload slots count against the slot owner's quota; an import that
+  does not fit stays queued and retries until the owner has space.
+- `AUTH_RATE_LIMIT_PER_MINUTE` (default 10) limits sign-in and sign-up attempts per
+  client IP. The client IP comes from `X-Forwarded-For` as set by the bundled Nginx.
+  `TRUSTED_PROXY_HOPS` (default 1) is the number of proxies in front of the API
+  including that Nginx. Set it to 2 only if another reverse proxy that appends
+  `X-Forwarded-For` sits in front; otherwise clients could spoof their address.
+
 Configure your Internet-facing TLS proxy or Tailscale Funnel to forward **only**
 to `127.0.0.1:3001` (the public frontend), never port 3000 or an API container.
 Set `SHARING_PUBLIC_URL` to the externally reachable HTTPS origin. URL generation
@@ -142,7 +166,7 @@ single-private-instance, not multi-tenant federation.
 
 The default public object/upload limit is 1 GiB, including objects published by the
 private API. Change `Sharing:MaxUploadBytes` and public Nginx's `client_max_body_size`
-together if needed. Total storage quotas, malware scanning, automatic object garbage
+together if needed. Public-side storage quotas, malware scanning, automatic object garbage
 collection, queue dead-letter administration, and automatic key rotation are not
 implemented. Revoked/expired objects, acknowledged incoming bytes and crash-orphaned
 objects remain on public disk, but have no public object-by-hash route. Plan disk

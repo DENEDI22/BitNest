@@ -40,34 +40,15 @@ public sealed class SharingImporter(AppDbContext db, StorageService storage, Sha
 
 public sealed class SharingImportWorker(IServiceScopeFactory scopes, ILogger<SharingImportWorker> logger) : BackgroundService
 {
+    public const int BatchSize = 100;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                using var scope = scopes.CreateScope();
-                var client = scope.ServiceProvider.GetRequiredService<SharingClient>();
-                var failed = 0;
-                while (!stoppingToken.IsCancellationRequested)
-                {
-                    var incoming = await client.GetAsync<List<IncomingResponse>>($"internal/incoming?skip={failed}", stoppingToken);
-                    foreach (var upload in incoming)
-                    {
-                        try
-                        {
-                            using var importScope = scopes.CreateScope();
-                            await importScope.ServiceProvider.GetRequiredService<SharingImporter>().ImportAsync(upload, stoppingToken);
-                        }
-                        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
-                        {
-                            failed++;
-                            logger.LogError(ex, "Could not import sharing upload {UploadId}; it remains queued", upload.Id);
-                        }
-                    }
-                    // Skip retained failures so a poisoned batch cannot starve subsequent uploads.
-                    if (incoming.Count < 100) break;
-                }
+                await ImportPendingAsync(stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -75,5 +56,36 @@ public sealed class SharingImportWorker(IServiceScopeFactory scopes, ILogger<Sha
             }
             await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken);
         }
+    }
+
+    /// <summary>
+    /// One polling pass: imports every queued upload, each in its own scope. Returns how many failed;
+    /// failures stay queued on the sharing side and are retried on the next pass.
+    /// </summary>
+    public async Task<int> ImportPendingAsync(CancellationToken stoppingToken)
+    {
+        using var scope = scopes.CreateScope();
+        var client = scope.ServiceProvider.GetRequiredService<SharingClient>();
+        var failed = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            var incoming = await client.GetAsync<List<IncomingResponse>>($"internal/incoming?skip={failed}", stoppingToken);
+            foreach (var upload in incoming)
+            {
+                try
+                {
+                    using var importScope = scopes.CreateScope();
+                    await importScope.ServiceProvider.GetRequiredService<SharingImporter>().ImportAsync(upload, stoppingToken);
+                }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    failed++;
+                    logger.LogError(ex, "Could not import sharing upload {UploadId}; it remains queued", upload.Id);
+                }
+            }
+            // Skip retained failures so a poisoned batch cannot starve subsequent uploads.
+            if (incoming.Count < BatchSize) break;
+        }
+        return failed;
     }
 }

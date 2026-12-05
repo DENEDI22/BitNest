@@ -68,12 +68,19 @@ async function readJsonSafe(response) {
 }
 
 async function fetchWithAuth(url, options = {}) {
-    options.headers = authHeaders();
+    // Keep caller headers such as Content-Type; only add the current bearer token.
+    const callerHeaders = options.headers || {};
+    function buildHeaders() {
+        const h = new Headers(callerHeaders);
+        if (authState.accessToken) h.set("Authorization", `Bearer ${authState.accessToken}`);
+        return h;
+    }
+    options.headers = buildHeaders();
     let response = await fetch(url, options);
     if (response.status === 401) {
         const refreshed = await refreshSession();
         if (!refreshed) { window.location.href = "index.html"; return null; }
-        options.headers = authHeaders();
+        options.headers = buildHeaders();
         response = await fetch(url, options);
         if (response.status === 401) { window.location.href = "index.html"; return null; }
     }
@@ -165,12 +172,23 @@ function renderAdminUserList(users) {
         status.className = `admin-user-status ${user.isActive ? "active" : "disabled"}`;
         status.textContent = user.isActive ? "Active" : "Disabled";
 
+        const storage = document.createElement("span");
+        storage.className = "admin-user-storage muted";
+        storage.textContent = describeStorage(user);
+
         info.appendChild(name);
         info.appendChild(role);
         info.appendChild(status);
+        info.appendChild(storage);
 
         const actions = document.createElement("div");
         actions.className = "admin-user-actions";
+
+        const quotaBtn = document.createElement("button");
+        quotaBtn.className = "admin-action-button";
+        quotaBtn.textContent = "Set quota";
+        quotaBtn.onclick = () => setUserQuota(user);
+        actions.appendChild(quotaBtn);
 
         if (!user.isActive) {
             const note = document.createElement("span");
@@ -189,6 +207,48 @@ function renderAdminUserList(users) {
         li.appendChild(actions);
         list.appendChild(li);
     });
+}
+
+const BYTES_PER_GB = 1024 * 1024 * 1024;
+
+function formatBytes(bytes) {
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    if (bytes < BYTES_PER_GB) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(bytes / BYTES_PER_GB).toFixed(2)} GB`;
+}
+
+function describeStorage(user) {
+    const used = formatBytes(user.usedBytes || 0);
+    return typeof user.storageQuotaBytes === "number"
+        ? `${used} of ${formatBytes(user.storageQuotaBytes)}`
+        : `${used} · no limit`;
+}
+
+async function setUserQuota(user) {
+    const current = typeof user.storageQuotaBytes === "number"
+        ? String(+(user.storageQuotaBytes / BYTES_PER_GB).toFixed(3))
+        : "";
+    const answer = prompt(`Storage quota for "${user.username}" in GB.\nLeave empty for no limit.`, current);
+    if (answer === null) return;
+
+    const trimmed = answer.trim().replace(",", ".");
+    let storageQuotaBytes = null;
+    if (trimmed !== "") {
+        const gb = Number(trimmed);
+        if (!Number.isFinite(gb) || gb < 0) { alert("Enter a number of GB (0 or more), or leave empty for no limit."); return; }
+        storageQuotaBytes = Math.round(gb * BYTES_PER_GB);
+    }
+
+    const response = await fetchWithAuth(`${API_URL}/admin/users/${user.id}/quota`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storageQuotaBytes })
+    });
+    if (!response) return;
+    if (response.ok) { loadAdminUsers(); return; }
+
+    const err = await readJsonSafe(response);
+    alert(`Error setting quota: ${err?.message || "Unknown error"}`);
 }
 
 async function submitCreateUser() {

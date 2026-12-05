@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApplicationParts;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace BitNest.Tests.Sharing;
 
@@ -55,5 +56,41 @@ public class IsolationTests
         manager.PopulateFeature(feature);
         Assert.DoesNotContain(feature.Controllers, x => x.Name.Contains("PublicShare"));
         Assert.Contains(feature.Controllers, x => x.Name == nameof(SharepointController));
+    }
+
+    private static Dictionary<string, string?> ValidSharingSettings() => new()
+    {
+        ["Sharing:PublicPort"] = "8080",
+        ["Sharing:InternalPort"] = "8081",
+        ["Sharing:ManagementKey"] = Key,
+        ["Sharing:PublicUrl"] = "https://share.example/",
+        ["Sharing:ObjectsPath"] = "/tmp/objects"
+    };
+
+    [Fact]
+    public void Valid_sharing_configuration_is_normalized()
+    {
+        var options = SharingOptions.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(ValidSharingSettings()).Build());
+
+        Assert.Equal("https://share.example", options.PublicUrl);
+        Assert.Equal(1024L * 1024 * 1024, options.MaxUploadBytes);
+    }
+
+    [Theory]
+    [InlineData("Sharing:InternalPort", "8080")]
+    [InlineData("Sharing:ManagementKey", "")]
+    [InlineData("Sharing:ManagementKey", "short-key")]
+    [InlineData("Sharing:PublicUrl", "share.example")]
+    [InlineData("Sharing:PublicUrl", "ftp://share.example")]
+    [InlineData("Sharing:PublicUrl", null)]
+    [InlineData("Sharing:MaxUploadBytes", "0")]
+    [InlineData("Sharing:ObjectsPath", null)]
+    public void Sharing_refuses_to_start_with_an_unsafe_or_incomplete_configuration(string key, string? value)
+    {
+        var settings = ValidSharingSettings();
+        settings[key] = value;
+
+        Assert.Throws<InvalidOperationException>(() =>
+            SharingOptions.FromConfiguration(new ConfigurationBuilder().AddInMemoryCollection(settings).Build()));
     }
 }

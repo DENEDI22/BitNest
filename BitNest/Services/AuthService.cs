@@ -15,12 +15,15 @@ public class AuthService
     private readonly AppDbContext db;
     private readonly PasswordHasher passwordHasher;
     private readonly JwtTokenService jwtTokenService;
+    private readonly StorageLimits storageLimits;
 
-    public AuthService(AppDbContext db, PasswordHasher passwordHasher, JwtTokenService jwtTokenService)
+    public AuthService(AppDbContext db, PasswordHasher passwordHasher, JwtTokenService jwtTokenService,
+        StorageLimits? storageLimits = null)
     {
         this.db = db;
         this.passwordHasher = passwordHasher;
         this.jwtTokenService = jwtTokenService;
+        this.storageLimits = storageLimits ?? StorageLimits.Unlimited;
     }
 
     public async Task<ServiceResult<AuthTokensDto>> Signup(AuthCredentialRequestDto request)
@@ -51,7 +54,8 @@ public class AuthService
         {
             Username = request.Username.Trim(),
             NormalizedUsername = normalizedUsername,
-            PasswordHash = passwordHash
+            PasswordHash = passwordHash,
+            StorageQuotaBytes = storageLimits.DefaultUserQuotaBytes
         };
 
         db.Users.Add(user);
@@ -66,7 +70,9 @@ public class AuthService
         var normalizedUsername = User.NormalizeUsername(request.Username);
         var user = await db.Users.FirstOrDefaultAsync(x => x.NormalizedUsername == normalizedUsername);
 
-        if (user is null || !passwordHasher.Verify(request.Password, user.PasswordHash))
+        // Hash even for unknown users so response time does not reveal which usernames exist.
+        var passwordMatches = passwordHasher.Verify(request.Password, user?.PasswordHash ?? passwordHasher.DummyHash);
+        if (user is null || !passwordMatches)
         {
             return ServiceResult<AuthTokensDto>.Fail(401, "invalid_credentials", "Invalid username or password.");
         }
@@ -147,12 +153,19 @@ public class AuthService
             return ServiceResult<MeResponseDto>.Fail(401, "unauthorized", "User session is invalid.");
         }
 
+        var usedBytes = await db.Files
+            .Where(x => x.OwnerUserId == userId && !x.IsDeleted && x.IsUploaded)
+            .SumAsync(x => x.Size);
+
         return ServiceResult<MeResponseDto>.Ok(new MeResponseDto
         {
             Id = user.Id,
             Username = user.Username,
             IsAdmin = user.IsAdmin,
-            IsActive = user.IsActive
+            IsActive = user.IsActive,
+            StorageQuotaBytes = user.StorageQuotaBytes,
+            UsedBytes = usedBytes,
+            MaxUploadBytes = storageLimits.MaxUploadBytes
         });
     }
 
@@ -161,7 +174,9 @@ public class AuthService
         return await db.Users.OrderBy(x => x.CreatedAt).ToListAsync();
     }
 
-    public async Task<ServiceResult<User>> CreateUserAsAdminAsync(string username, string password, bool isAdmin)
+    /// <param name="unlimitedStorage">Skip the configured default quota (used for the seeded admin account).</param>
+    public async Task<ServiceResult<User>> CreateUserAsAdminAsync(string username, string password, bool isAdmin,
+        bool unlimitedStorage = false)
     {
         var usernameValidation = ValidateUsername(username);
         if (usernameValidation is not null)
@@ -191,12 +206,31 @@ public class AuthService
             NormalizedUsername = normalizedUsername,
             PasswordHash = passwordHash,
             IsAdmin = isAdmin,
-            IsActive = true
+            IsActive = true,
+            StorageQuotaBytes = unlimitedStorage ? null : storageLimits.DefaultUserQuotaBytes
         };
 
         db.Users.Add(user);
         await db.SaveChangesAsync();
 
+        return ServiceResult<User>.Ok(user);
+    }
+
+    public async Task<ServiceResult<User>> SetStorageQuotaAsync(int userId, long? quotaBytes)
+    {
+        if (quotaBytes is < 0)
+        {
+            return ServiceResult<User>.Fail(400, "invalid_quota", "Quota must be zero or more bytes, or empty for unlimited.");
+        }
+
+        var user = await db.Users.FirstOrDefaultAsync(x => x.Id == userId);
+        if (user is null)
+        {
+            return ServiceResult<User>.Fail(404, "user_not_found", "User not found.");
+        }
+
+        user.StorageQuotaBytes = quotaBytes;
+        await db.SaveChangesAsync();
         return ServiceResult<User>.Ok(user);
     }
 

@@ -1,3 +1,5 @@
+using BitNest.Tests.Frontend;
+
 namespace BitNest.Tests.Auth;
 
 public class FrontendAccessFlowTests

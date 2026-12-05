@@ -13,13 +13,28 @@ namespace BitNest.Controllers;
 public class AdminUsersController : ControllerBase
 {
     private readonly AuthService authService;
+    private readonly StorageService storageService;
     private readonly ILogger<AdminUsersController> logger;
 
-    public AdminUsersController(AuthService authService, ILogger<AdminUsersController> logger)
+    public AdminUsersController(AuthService authService, StorageService storageService,
+        ILogger<AdminUsersController> logger)
     {
         this.authService = authService;
+        this.storageService = storageService;
         this.logger = logger;
     }
+
+    private static AdminUserListItemDto ToDto(User u, long usedBytes) => new()
+    {
+        Id = u.Id,
+        Username = u.Username,
+        IsAdmin = u.IsAdmin,
+        IsActive = u.IsActive,
+        LastSignInAt = u.LastSignInAt,
+        CreatedAt = u.CreatedAt,
+        StorageQuotaBytes = u.StorageQuotaBytes,
+        UsedBytes = usedBytes
+    };
 
     private bool IsAdmin()
     {
@@ -36,17 +51,8 @@ public class AdminUsersController : ControllerBase
         }
 
         var users = await authService.GetAllUsersAsync();
-        var dtos = users.Select(u => new AdminUserListItemDto
-        {
-            Id = u.Id,
-            Username = u.Username,
-            IsAdmin = u.IsAdmin,
-            IsActive = u.IsActive,
-            LastSignInAt = u.LastSignInAt,
-            CreatedAt = u.CreatedAt
-        }).ToList();
-
-        return Ok(dtos);
+        var usage = await storageService.GetUsedBytesByUserAsync();
+        return Ok(users.Select(u => ToDto(u, usage.GetValueOrDefault(u.Id))).ToList());
     }
 
     [HttpPost("/admin/users")]
@@ -63,18 +69,24 @@ public class AdminUsersController : ControllerBase
             return StatusCode(result.StatusCode, new { code = result.ErrorCode, message = result.ErrorMessage });
         }
 
-        var user = result.Data;
-        var dto = new AdminUserListItemDto
-        {
-            Id = user.Id,
-            Username = user.Username,
-            IsAdmin = user.IsAdmin,
-            IsActive = user.IsActive,
-            LastSignInAt = user.LastSignInAt,
-            CreatedAt = user.CreatedAt
-        };
+        return CreatedAtAction(nameof(ListUsers), ToDto(result.Data!, 0));
+    }
 
-        return CreatedAtAction(nameof(ListUsers), dto);
+    [HttpPut("/admin/users/{userId}/quota")]
+    public async Task<IActionResult> SetQuota(int userId, [FromBody] AdminSetQuotaRequestDto request)
+    {
+        if (!IsAdmin())
+        {
+            return Forbid();
+        }
+
+        var result = await authService.SetStorageQuotaAsync(userId, request.StorageQuotaBytes);
+        if (!result.IsSuccess)
+        {
+            return StatusCode(result.StatusCode, new { code = result.ErrorCode, message = result.ErrorMessage });
+        }
+
+        return Ok(ToDto(result.Data!, await storageService.GetUsedBytesAsync(userId)));
     }
 
     [HttpPost("/admin/users/{userId}/disable")]

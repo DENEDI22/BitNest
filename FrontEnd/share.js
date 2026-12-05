@@ -27,10 +27,12 @@ function showExpiredView() {
 
 async function loadFileMetadata() {
     try {
-        const response = await fetch(`${API_URL}/api/share/${token}`);
+        const response = await fetch(`${API_URL}/api/share/${encodeURIComponent(token)}`);
         if (!response.ok) { showExpiredView(); return; }
 
         const data = await response.json();
+        // An upload-slot token has no file to download; upload.html is its page.
+        if (data.linkType !== "download") { showExpiredView(); return; }
 
         document.getElementById('fileName').textContent = data.fileName;
         document.getElementById('fileSize').textContent = formatFileSize(data.fileSize);

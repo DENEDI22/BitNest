@@ -51,10 +51,34 @@ public class JwtTokenService
     public string GetAudience() => configuration.GetValue<string>("Auth:Audience") ?? "bitnest-client";
     public int GetAccessTokenMinutes() => configuration.GetValue("Auth:AccessTokenMinutes", 15);
 
-    public SymmetricSecurityKey GetSigningKey()
+    public SymmetricSecurityKey GetSigningKey() => ReadSigningKey(configuration);
+
+    public const int MinimumSigningKeyBytes = 32;
+
+    // Values that were once committed to the repository or shipped as placeholders. A key anyone
+    // can read lets anyone mint an admin token, so these are refused even when long enough.
+    private static readonly string[] KnownPublicKeys =
+    [
+        "local-dev-signing-key-change-me-please-123456",
+        "replace-with-a-random-private-signing-key-at-least-32-characters"
+    ];
+
+    /// <summary>
+    /// Reads Auth:SigningKey and refuses to continue without a usable secret. There is deliberately
+    /// no fallback: a missing key must stop the process rather than silently sign with a known value.
+    /// </summary>
+    public static SymmetricSecurityKey ReadSigningKey(IConfiguration configuration)
     {
-        var key = configuration.GetValue<string>("Auth:SigningKey")
-                  ?? "local-dev-signing-key-change-me-please-123456";
+        var key = configuration["Auth:SigningKey"];
+        if (string.IsNullOrWhiteSpace(key))
+            throw new InvalidOperationException(
+                "Auth:SigningKey is not configured. Set AUTH_SIGNING_KEY (Auth__SigningKey) to a random secret.");
+        if (Encoding.UTF8.GetByteCount(key) < MinimumSigningKeyBytes)
+            throw new InvalidOperationException(
+                $"Auth:SigningKey must contain at least {MinimumSigningKeyBytes} bytes.");
+        if (KnownPublicKeys.Contains(key, StringComparer.Ordinal))
+            throw new InvalidOperationException(
+                "Auth:SigningKey uses a publicly known placeholder value. Generate a new random secret.");
         return new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key));
     }
 }

@@ -1,0 +1,71 @@
+name: Tests
+
+on:
+  push:
+    branches: [ "**" ]
+  pull_request:
+    branches: [ "master" ]
+  # Docker Image CI calls this so images are only built and pushed from code that passes the tests.
+  workflow_call:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      # The sharing and PostgreSQL integration tests create and drop their own databases on this server.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      BITNEST_TEST_POSTGRES: Host=localhost;Port=5432;Username=postgres;Password=test;Database=postgres
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+
+      # The frontend behaviour tests run the production scripts in Node.
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Restore
+        run: dotnet restore BitNest.Tests/BitNest.Tests.csproj
+
+      - name: Build
+        run: dotnet build BitNest.Tests/BitNest.Tests.csproj --no-restore
+
+      # Fail instead of silently skipping if the PostgreSQL tests could not run.
+      - name: Test
+        run: |
+          dotnet test BitNest.Tests/BitNest.Tests.csproj --no-build \
+            --logger "trx;LogFileName=results.trx" --logger "console;verbosity=normal" \
+            | tee test-output.txt
+          if grep -qE "Skipped:\s+[1-9]" test-output.txt; then
+            echo "::error::Some tests were skipped; check BITNEST_TEST_POSTGRES and Node.js."
+            exit 1
+          fi
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: BitNest.Tests/TestResults/*.trx

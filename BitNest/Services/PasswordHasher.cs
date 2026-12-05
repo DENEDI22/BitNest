@@ -10,6 +10,12 @@ public class PasswordHasher
     private const int Iterations = 150000;
     private const string Version = "v1";
 
+    private static readonly Lazy<string> dummyHash = new(() =>
+        new PasswordHasher().Hash(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))));
+
+    /// <summary>A valid hash of a random password, verified against when the user does not exist.</summary>
+    public string DummyHash => dummyHash.Value;
+
     public string Hash(string password)
     {
         if (password.Length < MinPasswordLength)

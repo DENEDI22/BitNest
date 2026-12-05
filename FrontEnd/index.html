@@ -4,7 +4,7 @@
 <head>
     <meta charset="utf-8">
     <title>BitNest Cloud</title>
-    <script src="main.js?v=20260323" defer></script>
+    <script src="main.js?v=20261205" defer></script>
     <link rel="stylesheet" href="style.css">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
@@ -29,7 +29,7 @@
         <section class="card auth-container view-hidden" id="authContainer" aria-label="Authentication">
             <div class="card-header auth-header">
                 <h2>Welcome back</h2>
-                <p class="muted">Sign in or create an account to open your file space.</p>
+                <p class="muted">Sign in to open your file space.</p>
             </div>
 
             <form id="authForm" class="auth-form" novalidate>
@@ -52,7 +52,7 @@
 
                 <div class="auth-actions">
                     <button id="loginButton" class="primary" type="button">Sign in</button>
-                    <button id="signupButton" class="ghost" type="button">Sign up</button>
+                    <button id="signupButton" class="ghost view-hidden" type="button">Sign up</button>
                 </div>
             </form>
         </section>
@@ -64,12 +64,13 @@
                     <div class="card-header">
                         <h2>Upload</h2>
                         <p class="muted">Choose a file and upload it to BitNest.</p>
+                        <p class="muted storage-usage" id="storageUsage"></p>
                     </div>
 
                     <label class="upload-row drop-zone" for="fileInput" id="dropZone">
                         <input type="file" id="fileInput" class="file-input-hidden">
                         <span class="file-picker-title">Drop file here or click to select</span>
-                        <span class="file-picker-hint">Any size supported by the API</span>
+                        <span class="file-picker-hint" id="uploadLimitHint">Any size supported by the API</span>
                     </label>
 
                     <div class="upload-status">
