@@ -24,6 +24,7 @@ public class AuthFrontendFlowTests
                 assert.equal(hidden('filesView'), false);
                 assert.equal(pending[0].path, '/Storage/1');
                 await respond(200, []);
+                await respondTo('GET', '/api/collections', 200, []);
             } else {
                 assert.equal(hidden('appContainer'), true);
                 assert.equal(hidden('authContainer'), false);
@@ -83,6 +84,7 @@ public class AuthFrontendFlowTests
             assert.equal(pending[0].path, '/Storage/1');
             assert.equal(pending[0].options.headers.get('Authorization'), 'Bearer ' + tokens.accessToken);
             await respond(200, []);
+            await respondTo('GET', '/api/collections', 200, []);
             """);
 
     [Fact]
@@ -91,6 +93,7 @@ public class AuthFrontendFlowTests
             await respond(200, tokens);
             await respond(200, { id: 7, isAdmin: true });
             await respond(200, []);
+            await respondTo('GET', '/api/collections', 200, []);
             element('logoutButton').listeners.click();
             assert.equal(pending[0].path, '/auth/logout');
             assert.equal(pending[0].options.method, 'POST');

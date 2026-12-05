@@ -105,6 +105,8 @@ public static class BitNestApp
         builder.Services.AddScoped<JwtTokenService>();
         builder.Services.AddScoped<AuthService>();
         builder.Services.AddScoped<SharepointLinkService>();
+        builder.Services.AddScoped<CollectionService>(x => new CollectionService(x.GetRequiredService<AppDbContext>(),
+            x.GetRequiredService<StorageService>(), x.GetRequiredService<SharingClient>()));
 
         var sharingUrl = configuration["Sharing:InternalUrl"]
             ?? throw new InvalidOperationException("Sharing:InternalUrl is required.");

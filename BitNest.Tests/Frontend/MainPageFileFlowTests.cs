@@ -3,18 +3,22 @@ namespace BitNest.Tests.Frontend;
 // File list, delete, pagination, upload, download and share-link flows of FrontEnd/main.js.
 public class MainPageFileFlowTests
 {
-    // Signs in from a persisted session and answers the first file-list request with `files`.
-    private static string SignedIn(string files = "[]",
-        string me = "{ id: 7, isAdmin: false, usedBytes: 2048, storageQuotaBytes: 1048576, maxUploadBytes: 4096 }") => $$"""
+    // Signs in from a persisted session and answers the first file-list and collection requests.
+    internal static string SignedIn(string files = "[]",
+        string me = "{ id: 7, isAdmin: false, usedBytes: 2048, storageQuotaBytes: 1048576, maxUploadBytes: 4096 }",
+        string collections = "[]") => $$"""
         await respondTo('POST', '/auth/refresh', 200, tokens);
         await respondTo('GET', '/auth/me', 200, {{me}});
         await respondTo('GET', '/Storage/1', 200, {{files}});
+        await respondTo('GET', '/api/collections', 200, {{collections}});
         """;
 
-    private const string TwoFiles = """
-        [{ Id: 1, FileName: 'report.final.pdf', Size: 1536, IsOwner: true },
-         { Id: 2, FileName: 'README', Size: 0, IsOwner: false }]
+    internal const string TwoFiles = """
+        [{ Id: 1, FileName: 'report.final.pdf', Size: 1536, IsOwner: true, CanDelete: true, Collections: [] },
+         { Id: 2, FileName: 'README', Size: 0, IsOwner: false, CanDelete: false, Collections: [] }]
         """;
+
+    private const string NoImpact = "{ sharedCollections: [], otherSharedCollections: 0, activeShareLinks: 0 }";
 
     private static Task Run(string assertions) => FrontendScript.Run("main", assertions, persistedSession: true);
 
@@ -74,21 +78,25 @@ public class MainPageFileFlowTests
         """);
 
     [Fact]
-    public Task Delete_button_is_rendered_only_for_files_the_user_owns() => Run(SignedIn(TwoFiles) + """
+    public Task Delete_button_is_rendered_only_for_files_the_user_may_delete() => Run(SignedIn(TwoFiles) + """
         const rows = element('fileList').children;
-        assert.deepEqual(buttonLabels(rows[0]), ['Download', 'Share', 'Delete']);
-        assert.deepEqual(buttonLabels(rows[1]), ['Download', 'Share']);
+        assert.deepEqual(buttonLabels(rows[0]), ['Download', 'Share', 'Collections', 'Delete']);
+        assert.deepEqual(buttonLabels(rows[1]), ['Download', 'Share', 'Collections']);
         """);
 
     [Fact]
-    public Task Successful_delete_reloads_the_list_and_storage_usage() => Run(SignedIn(TwoFiles) + """
+    public Task Successful_delete_reloads_the_list_and_storage_usage() => Run(SignedIn(TwoFiles) + $$"""
         button(element('fileList').children[0], 'Delete').click();
         await tick();
         assert.equal(header(pending[0], 'Authorization'), 'Bearer ' + tokens.accessToken);
+        await respondTo('GET', '/Storage/1/deletion-impact', 200, {{NoImpact}});
+        // Nobody else is affected, so there is nothing to confirm.
+        assert.deepEqual(confirms, []);
         await respondTo('DELETE', '/Storage/1', 204);
-        assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me']);
+        assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me', 'GET /api/collections']);
         await respond(200, [{ Id: 2, FileName: 'README', Size: 0, IsOwner: false }]);
         await respond(200, { id: 7, isAdmin: false, usedBytes: 512, storageQuotaBytes: 1048576 });
+        await respond(200, []);
         assert.equal(element('fileList').children.length, 1);
         assert.equal(element('fileList').querySelector('.file-name').textContent, 'README');
         assert.equal(element('storageUsage').textContent, 'Used 512 B of 1 MB');
@@ -100,23 +108,24 @@ public class MainPageFileFlowTests
     public Task Delete_forbidden_for_non_owner_shows_server_message_not_404_view() => Run(SignedIn(TwoFiles) + """
         const deletion = deleteFile(2);
         await tick();
-        await respondTo('DELETE', '/Storage/2', 403, { code: 'not_owner', message: 'Only the owner can delete this file.' });
+        await respondTo('GET', '/Storage/2/deletion-impact', 403, { code: 'not_owner', message: 'Only the uploader can delete this file.' });
         await deletion;
-        assert.deepEqual(alerts, ['Only the owner can delete this file.']);
+        assert.deepEqual(alerts, ['Only the uploader can delete this file.']);
         assert.equal(hidden('file404View'), true);
         assert.equal(hidden('filesView'), false);
         assert.equal(hidden('appContainer'), false);
         assert.equal(element('fileList').children.length, 2, 'list is left as it was');
-        assert.equal(requests.length, 4, 'no reload after a refused delete');
+        assert.equal(requests.length, 5, 'no delete and no reload after a refused delete');
         """);
 
     [Fact]
-    public Task Delete_forbidden_without_body_uses_owner_only_fallback_message() => Run(SignedIn(TwoFiles) + """
-        const deletion = deleteFile(2);
+    public Task Delete_forbidden_without_body_uses_fallback_message() => Run(SignedIn(TwoFiles) + $$"""
+        const deletion = deleteFile(1);
         await tick();
-        await respondTo('DELETE', '/Storage/2', 403);
+        await respondTo('GET', '/Storage/1/deletion-impact', 200, {{NoImpact}});
+        await respondTo('DELETE', '/Storage/1', 403);
         await deletion;
-        assert.deepEqual(alerts, ['Only the owner can delete this file.']);
+        assert.deepEqual(alerts, ['You are not allowed to delete this file.']);
         assert.equal(hidden('file404View'), true);
         """);
 
@@ -159,9 +168,11 @@ public class MainPageFileFlowTests
         assert.equal(element('dropZone').classList.contains('uploading'), false);
         assert.equal(element('uploadProgress').classList.contains('hidden'), true);
         assert.equal(element('fileInput').value, '');
-        assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me']);
+        assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me', 'GET /api/collections']);
+        assert.equal(xhr.body.get('collectionIds'), null, 'uploads in All files go into no collection');
         await respond(200, [{ Id: 3, FileName: 'notes.txt', Size: 100, IsOwner: true }]);
         await respond(200, { id: 7, isAdmin: false, usedBytes: 2148, storageQuotaBytes: 1048576, maxUploadBytes: 4096 });
+        await respond(200, []);
         assert.equal(element('fileList').querySelector('.file-name').textContent, 'notes');
         assert.equal(element('storageUsage').textContent, 'Used 2.1 KB of 1 MB');
         assert.deepEqual(alerts, []);

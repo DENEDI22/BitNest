@@ -11,11 +11,13 @@ namespace BitNest.Controllers;
 public class StorageController : ControllerBase
 {
     private readonly StorageService storageService;
+    private readonly CollectionService collections;
     private readonly StorageLimits limits;
 
-    public StorageController(StorageService storageService, StorageLimits? limits = null)
+    public StorageController(StorageService storageService, CollectionService collections, StorageLimits? limits = null)
     {
         this.storageService = storageService;
+        this.collections = collections;
         this.limits = limits ?? StorageLimits.Unlimited;
     }
 
@@ -31,8 +33,9 @@ public class StorageController : ControllerBase
 
     // The request body limit is set globally on Kestrel from Storage:MaxUploadBytes (see Program.cs),
     // so an oversized body is cut off while streaming instead of being buffered first.
+    /// <param name="collectionIds">Collections to put the new file in; the user needs the add right on each.</param>
     [HttpPost]
-    public async Task<IActionResult> Upload([FromForm] IFormFile formFile)
+    public async Task<IActionResult> Upload([FromForm] IFormFile formFile, [FromForm] int[]? collectionIds = null)
     {
         var currentUserId = GetCurrentUserId();
         if (formFile is null)
@@ -40,12 +43,22 @@ public class StorageController : ControllerBase
         if (limits.MaxUploadBytes is { } max && formFile.Length > max)
             return StatusCode(StatusCodes.Status413PayloadTooLarge,
                 new { code = "file_too_large", message = $"Files may be at most {max} bytes.", maxUploadBytes = max });
+        // Checked before the upload so a refused collection costs no transfer. Losing the right during the
+        // upload itself is a race this accepts.
+        switch (await collections.CheckCanAddAsync(collectionIds ?? [], currentUserId))
+        {
+            case CollectionOutcome.NotFound:
+                return NotFound(new { code = "unknown_collection", message = "One of the collections does not exist." });
+            case CollectionOutcome.Forbidden:
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new { code = "forbidden", message = "You cannot add files to one of the collections." });
+        }
 
-        string fileName;
         try
         {
-            fileName = await storageService.UploadFile(formFile, formFile.FileName,
-                Path.GetExtension(formFile.FileName), currentUserId, HttpContext.RequestAborted);
+            await storageService.UploadFile(formFile, formFile.FileName,
+                Path.GetExtension(formFile.FileName), currentUserId, HttpContext.RequestAborted,
+                collectionIds: collectionIds);
         }
         catch (StorageQuotaExceededException quota)
         {
@@ -57,11 +70,6 @@ public class StorageController : ControllerBase
                 quotaBytes = quota.QuotaBytes
             });
         }
-        if (string.IsNullOrWhiteSpace(fileName))
-        {
-            return StatusCode(500, new { message = "Error uploading file" });
-        }
-
         return Ok();
     }
 
@@ -90,13 +98,29 @@ public class StorageController : ControllerBase
         return File(downloadStream, "application/octet-stream", metadata.Name, enableRangeProcessing: true);
     }
 
+    /// <summary>A page of the files the user can see; with collectionId, only those in that collection.</summary>
     [HttpGet("{pageNumber}")]
-    public async Task<IActionResult> Files(int pageNumber = 1)
+    public async Task<IActionResult> Files(int pageNumber = 1, [FromQuery] int? collectionId = null)
     {
         if (pageNumber < 1) return BadRequest();
         var currentUserId = GetCurrentUserId();
-        return Ok(await storageService.GetFilesAsJsonAsync(pageNumber, currentUserId));
+        if (collectionId is { } id && await collections.GetAsync(id, currentUserId) is not { CanViewDownload: true })
+            return NotFound();
+        return Ok(await storageService.GetFilesAsJsonAsync(pageNumber, currentUserId, collectionId));
     }
+
+    /// <summary>What deleting the file would affect for other people, so the client can warn first.</summary>
+    [HttpGet("{fileId}/deletion-impact")]
+    public async Task<IActionResult> DeletionImpact(int fileId)
+    {
+        var currentUserId = GetCurrentUserId();
+        if (!await storageService.CanAccessFileAsync(fileId, currentUserId)) return NotFound();
+        if (!await storageService.CanDeleteFileAsync(fileId, currentUserId)) return NotOwner();
+        return Ok(await collections.GetDeletionImpactAsync(fileId, currentUserId));
+    }
+
+    private ObjectResult NotOwner() => StatusCode(StatusCodes.Status403Forbidden,
+        new { code = "not_owner", message = "Only the uploader or someone allowed to remove files from its collection can delete this file." });
 
     [HttpDelete("{fileId}")]
     public async Task<IActionResult> DeleteFile(int fileId)
@@ -107,10 +131,9 @@ public class StorageController : ControllerBase
         if (!await storageService.CanAccessFileAsync(fileId, currentUserId))
             return NotFound();
 
-        // Users with a grant may read a file, but only its owner may delete it.
-        if (!await storageService.IsOwnerAsync(fileId, currentUserId))
-            return StatusCode(StatusCodes.Status403Forbidden,
-                new { code = "not_owner", message = "Only the owner can delete this file." });
+        // Seeing a file through a collection does not allow deleting it; that needs the remove right.
+        if (!await storageService.CanDeleteFileAsync(fileId, currentUserId))
+            return NotOwner();
 
         await storageService.SafeDeleteFile(fileId);
         return NoContent();

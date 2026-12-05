@@ -78,6 +78,13 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
         return count == 0 ? NotFound() : NoContent();
     }
 
+    /// <summary>How many active download links publish the file, so the private API can warn before deleting it.</summary>
+    [HttpGet("internal/files/{fileId:int}/links")]
+    public async Task<IActionResult> FileLinks(int fileId) => Ok(new
+    {
+        active = await db.Links.CountAsync(x => x.FileId == fileId && x.RevokedAt == null && x.ExpiresAt > DateTime.UtcNow)
+    });
+
     [HttpDelete("internal/files/{fileId:int}")]
     public async Task<IActionResult> RevokeFile(int fileId)
     {

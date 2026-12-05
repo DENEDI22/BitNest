@@ -56,13 +56,17 @@ public sealed class SharepointLinkService(AppDbContext context, StorageService s
         return result;
     }
 
+    /// <param name="collectionIds">Collections the received files go into; the caller checked the add right.</param>
     public async Task<LinkResponse> CreateUploadSlotAsync(
-        int userId, DateTime expiresAt, string? description, int maxFileCount)
+        int userId, DateTime expiresAt, string? description, int maxFileCount, IReadOnlyCollection<int>? collectionIds = null)
     {
         var user = await context.Users.SingleAsync(x => x.Id == userId && x.IsActive);
         // Commit ownership before publishing. Even a lost public response leaves a valid import destination.
         var owner = new UploadSlotOwner { OwnerUserId = userId };
         context.UploadSlotOwners.Add(owner);
+        await context.SaveChangesAsync();
+        foreach (var collectionId in (collectionIds ?? []).Distinct())
+            context.UploadSlotCollections.Add(new UploadSlotCollection { UploadSlotOwnerId = owner.Id, CollectionId = collectionId });
         await context.SaveChangesAsync();
         return await client.PostAsync<LinkResponse>("internal/slots",
             new SlotRequest(owner.Id, userId, user.Username, expiresAt, description, maxFileCount));

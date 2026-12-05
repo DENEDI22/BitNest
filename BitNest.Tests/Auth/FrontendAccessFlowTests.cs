@@ -17,6 +17,7 @@ public class FrontendAccessFlowTests
             assert.equal(hidden('headerNav'), false);
             assert.equal(element('adminLink').style.display, '{{(isAdmin ? "" : "none")}}');
             await respond(200, []);
+            await respondTo('GET', '/api/collections', 200, []);
             """, persistedSession: true);
 
     [Theory]
@@ -63,11 +64,13 @@ public class FrontendAccessFlowTests
             await respond(200, tokens);
             await respond(200, { id: 7, isAdmin: false });
             await respond(200, []);
+            await respondTo('GET', '/api/collections', 200, []);
             const deletion = deleteFile('unavailable-file');
             await tick();
-            assert.equal(pending[0].path, '/Storage/unavailable-file');
-            assert.equal(pending[0].options.method, 'DELETE');
+            assert.equal(pending[0].path, '/Storage/unavailable-file/deletion-impact');
+            assert.equal(pending[0].options.method, 'GET');
             await respond(404, {});
+            assert.equal(pending.length, 0, 'nothing is deleted');
             await deletion;
             assert.equal(hidden('file404View'), false);
             assert.equal(hidden('filesView'), true);

@@ -12,11 +12,7 @@ namespace BitNest.Tests.Storage;
 public class AccessControlTests
 {
     private static Task GrantAsync(ApiTestHost host, TestUser owner, int fileId, TestUser grantee) =>
-        host.WithDbAsync(async db =>
-        {
-            db.FileGrants.Add(new FileGrant { FileId = fileId, GrantedUserId = grantee.Id, GrantedByUserId = owner.Id });
-            return await db.SaveChangesAsync();
-        });
+        host.ShareAsync(owner, fileId, grantee);
 
     private static async Task<List<FileMetadataDTO>> ListAsync(ApiTestHost host, TestUser user, int page = 1)
     {
@@ -131,6 +127,7 @@ public class AccessControlTests
         Assert.Equal("not_owner", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("code").GetString());
         Assert.Empty(RevocationsSent(host));
         Assert.Single(await ListAsync(host, owner));
+        Assert.False(Assert.Single(await ListAsync(host, grantee)).CanDelete);
     }
 
     [Fact]

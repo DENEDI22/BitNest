@@ -187,12 +187,20 @@ public class SharingWorkflowTests
         Assert.Equal(bytes, await fixture.Public.GetByteArrayAsync($"/api/share/{Token(link)}/download"));
         System.IO.File.Move(privatePath + ".offline", privatePath);
 
-        db.FileGrants.Add(new FileGrant { FileId = file.Id, GrantedUserId = other.Id, GrantedByUserId = owner.Id });
+        // Anyone who may download a file may publish it too, whoever uploaded it.
+        var shared = new Collection { Name = "shared", CreatedByUserId = owner.Id };
+        shared.Files.Add(new CollectionFile { FileId = file.Id, AddedByUserId = owner.Id });
+        shared.Permissions.Add(new CollectionPermission { UserId = other.Id, CanViewDownload = true });
+        db.Collections.Add(shared);
         await db.SaveChangesAsync();
         var grantedLink = await service.CreateLinkAsync(file.Id, other.Id, DateTime.UtcNow.AddHours(1));
         Assert.Single(await service.GetActiveLinksForUserAsync(other.Id));
         Assert.False(await service.RevokeLinkAsync(link.Id, other.Id));
+        var impact = await new CollectionService(db, storage, fixture.Client).GetDeletionImpactAsync(file.Id, owner.Id);
+        Assert.Equal(["shared"], impact.SharedCollections);
+        Assert.Equal(2, impact.ActiveShareLinks);
         await storage.SafeDeleteFile(file.Id);
+        Assert.Equal(0, (await new CollectionService(db, storage, fixture.Client).GetDeletionImpactAsync(file.Id, owner.Id)).ActiveShareLinks);
         Assert.True(file.IsDeleted);
         Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(link)}")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(grantedLink)}/download")).StatusCode);
@@ -248,6 +256,43 @@ public class SharingWorkflowTests
     }
 
     [PostgresFact]
+    public async Task Guest_uploads_land_in_the_slots_collections_the_owner_may_still_add_to()
+    {
+        await using var fixture = new SharingFixture();
+        await fixture.InitializeAsync();
+        await using var db = fixture.PrivateDb();
+        var owner = User("owner");
+        var other = User("other");
+        db.Users.AddRange(owner, other);
+        await db.SaveChangesAsync();
+        var own = new Collection { Name = "own", CreatedByUserId = owner.Id };
+        var granted = new Collection { Name = "granted", CreatedByUserId = other.Id };
+        granted.Permissions.Add(new CollectionPermission { UserId = owner.Id, CanAdd = true });
+        var deleted = new Collection { Name = "deleted", CreatedByUserId = owner.Id };
+        db.Collections.AddRange(own, granted, deleted);
+        await db.SaveChangesAsync();
+        var service = new SharepointLinkService(db, fixture.Storage(db), fixture.Client);
+        var slot = await service.CreateUploadSlotAsync(owner.Id, DateTime.UtcNow.AddHours(1), null, 1,
+            [own.Id, granted.Id, deleted.Id]);
+
+        // After the slot was made, one collection is deleted and the add right on another is revoked.
+        db.Collections.Remove(deleted);
+        db.CollectionPermissions.RemoveRange(granted.Permissions);
+        await db.SaveChangesAsync();
+        using var form = Upload(Encoding.UTF8.GetBytes("guest upload"));
+        (await fixture.Public.PostAsync($"api/share/{Token(slot)}/upload", form)).EnsureSuccessStatusCode();
+        var incoming = Assert.Single(await fixture.Client.GetAsync<List<IncomingResponse>>("internal/incoming"));
+        await using (var importDb = fixture.PrivateDb())
+            await new SharingImporter(importDb, fixture.Storage(importDb), fixture.Client).ImportAsync(incoming, default);
+
+        await using var check = fixture.PrivateDb();
+        var file = await check.Files.Include(f => f.Collections).SingleAsync();
+        Assert.Equal(owner.Id, file.OwnerUserId);
+        Assert.Equal([own.Id], file.Collections.Select(c => c.CollectionId));
+        Assert.Equal(owner.Id, file.Collections[0].AddedByUserId);
+    }
+
+    [PostgresFact]
     public async Task Import_rejects_unknown_owner_and_hash_mismatch_without_acknowledging()
     {
         await using var fixture = new SharingFixture();
@@ -294,7 +339,9 @@ public class SharingWorkflowTests
         var owner = User("owner");
         db.Users.Add(owner);
         await db.SaveChangesAsync();
-        var controller = new SharepointController(new SharepointLinkService(db, fixture.Storage(db), fixture.Client))
+        var storage = fixture.Storage(db);
+        var controller = new SharepointController(new SharepointLinkService(db, storage, fixture.Client),
+            new CollectionService(db, storage, fixture.Client))
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext
             {
@@ -302,6 +349,16 @@ public class SharingWorkflowTests
             } }
         };
         Assert.IsType<BadRequestObjectResult>(await controller.CreateUploadSlot(new(DateTime.UtcNow.AddHours(1), null, 0)));
+        Assert.IsType<NotFoundObjectResult>(await controller.CreateUploadSlot(new(DateTime.UtcNow.AddHours(1), null, 1, [999])));
+        var foreign = User("foreign");
+        db.Users.Add(foreign);
+        await db.SaveChangesAsync();
+        var viewOnly = new Collection { Name = "view only", CreatedByUserId = foreign.Id };
+        viewOnly.Permissions.Add(new CollectionPermission { UserId = owner.Id, CanViewDownload = true });
+        db.Collections.Add(viewOnly);
+        await db.SaveChangesAsync();
+        Assert.Equal(StatusCodes.Status403Forbidden, Assert.IsType<ObjectResult>(
+            await controller.CreateUploadSlot(new(DateTime.UtcNow.AddHours(1), null, 1, [viewOnly.Id]))).StatusCode);
         Assert.IsType<BadRequestObjectResult>(await controller.CreateLink(new(1, DateTime.UtcNow.AddHours(-1))));
         Assert.IsType<ForbidResult>(await controller.CreateLink(new(999, DateTime.UtcNow.AddHours(1))));
         var result = Assert.IsType<CreatedAtActionResult>(await controller.CreateUploadSlot(new(DateTime.UtcNow.AddHours(1), "hello", 2)));

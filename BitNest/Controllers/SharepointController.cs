@@ -11,10 +11,12 @@ namespace BitNest.Controllers;
 public class SharepointController : ControllerBase
 {
     private readonly SharepointLinkService linkService;
+    private readonly CollectionService collections;
 
-    public SharepointController(SharepointLinkService linkService)
+    public SharepointController(SharepointLinkService linkService, CollectionService collections)
     {
         this.linkService = linkService;
+        this.collections = collections;
     }
 
     [HttpPost("links")]
@@ -53,8 +55,18 @@ public class SharepointController : ControllerBase
         if (request.MaxFileCount < 1)
             return BadRequest(new { message = "Max file count must be at least 1." });
 
+        var collectionIds = request.CollectionIds ?? [];
+        switch (await collections.CheckCanAddAsync(collectionIds, userId))
+        {
+            case CollectionOutcome.NotFound:
+                return NotFound(new { message = "One of the collections does not exist." });
+            case CollectionOutcome.Forbidden:
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new { message = "You cannot add files to one of the collections." });
+        }
+
         var link = await linkService.CreateUploadSlotAsync(
-            userId, request.ExpiresAt, request.Description, request.MaxFileCount);
+            userId, request.ExpiresAt, request.Description, request.MaxFileCount, collectionIds);
 
         return CreatedAtAction(nameof(GetLinks), null, new
         {
@@ -96,4 +108,5 @@ public class SharepointController : ControllerBase
 }
 
 public record CreateLinkRequest(int FileId, DateTime ExpiresAt);
-public record CreateUploadSlotRequest(DateTime ExpiresAt, string? Description, int MaxFileCount);
+/// <param name="CollectionIds">Collections that files received through the slot are put into.</param>
+public record CreateUploadSlotRequest(DateTime ExpiresAt, string? Description, int MaxFileCount, int[]? CollectionIds = null);

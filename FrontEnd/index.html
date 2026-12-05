@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>BitNest Cloud</title>
-    <script src="main.js?v=20261205.2" defer></script>
-    <link rel="stylesheet" href="style.css?v=20261205.2">
+    <script src="main.js?v=20261205.3" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261205.3">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -71,6 +71,23 @@
                         </div>
                     </div>
 
+                    <nav class="collection-bar" aria-label="Collections">
+                        <div class="collection-chips" id="collectionBar"></div>
+                        <button class="ghost new-collection-btn" id="newCollectionButton" type="button">New collection</button>
+                    </nav>
+
+                    <div class="collection-header view-hidden" id="collectionHeader">
+                        <div>
+                            <h3 id="collectionTitle"></h3>
+                            <p class="muted" id="collectionMeta"></p>
+                        </div>
+                        <div class="collection-actions" id="collectionActions">
+                            <button class="ghost" id="membersButton" type="button">Members</button>
+                            <button class="ghost" id="renameCollectionButton" type="button">Rename</button>
+                            <button class="danger" id="deleteCollectionButton" type="button">Delete collection</button>
+                        </div>
+                    </div>
+
                     <label class="upload-row drop-zone" for="fileInput" id="dropZone">
                         <input type="file" id="fileInput" class="file-input-hidden">
                         <span class="file-picker-title">Drop a file here or choose one</span>
@@ -133,6 +150,62 @@
             <div class="loader gate-loader" role="status" aria-label="Checking session"></div>
             <p id="authLoadingText" class="muted">Checking your session...</p>
         </section>
+
+        <!-- Create / rename collection -->
+        <div id="collectionNameModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="collectionNameTitle">
+            <div class="modal-content">
+                <h3 id="collectionNameTitle">New collection</h3>
+                <label class="field" for="collectionNameInput">
+                    <span>Name</span>
+                    <input type="text" id="collectionNameInput" maxlength="200" autocomplete="off">
+                </label>
+                <p id="collectionNameError" class="auth-message hidden" data-tone="error" role="alert"></p>
+                <div class="modal-actions">
+                    <button id="saveCollectionNameBtn" class="primary" type="button">Save</button>
+                    <button id="cancelCollectionNameBtn" class="ghost" type="button">Cancel</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- A file's collections -->
+        <div id="fileCollectionsModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="fileCollectionsTitle">
+            <div class="modal-content">
+                <h3 id="fileCollectionsTitle">Collections</h3>
+                <p class="modal-file" id="fileCollectionsFileName"></p>
+                <p class="muted">Adding a file to a collection links it there; it is not copied.</p>
+                <ul class="plain-list" id="fileCollectionsList"></ul>
+                <div class="add-row" id="addToCollectionRow">
+                    <select id="addToCollectionSelect" aria-label="Collection to add the file to"></select>
+                    <button id="addToCollectionBtn" class="primary" type="button">Add</button>
+                </div>
+                <p id="fileCollectionsError" class="auth-message hidden" data-tone="error" role="alert"></p>
+                <div class="modal-actions">
+                    <button id="closeFileCollectionsBtn" class="ghost" type="button">Close</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Collection members -->
+        <div id="membersModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="membersTitle">
+            <div class="modal-content modal-wide">
+                <h3 id="membersTitle">Members</h3>
+                <p class="muted">Rights apply to everything in the collection, including files added later.</p>
+                <ul class="plain-list" id="membersList"></ul>
+                <div class="member-add">
+                    <input type="text" id="memberUsernameInput" placeholder="Username" autocomplete="off" aria-label="Username to add">
+                    <div class="member-rights">
+                        <label class="checkbox-field"><input type="checkbox" id="newMemberView" checked> <span>View &amp; download</span></label>
+                        <label class="checkbox-field"><input type="checkbox" id="newMemberAdd"> <span>Add</span></label>
+                        <label class="checkbox-field"><input type="checkbox" id="newMemberRemove"> <span>Remove</span></label>
+                    </div>
+                    <button id="addMemberBtn" class="primary" type="button">Add member</button>
+                </div>
+                <p id="membersError" class="auth-message hidden" data-tone="error" role="alert"></p>
+                <div class="modal-actions">
+                    <button id="closeMembersBtn" class="ghost" type="button">Close</button>
+                </div>
+            </div>
+        </div>
 
         <!-- Share Link Modal -->
         <div id="shareLinkModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">

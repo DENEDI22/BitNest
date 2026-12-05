@@ -16,8 +16,6 @@ public class User
 
     public List<RefreshSession> RefreshSessions { get; set; } = [];
     public List<FileMetadata> OwnedFiles { get; set; } = [];
-    public List<FileGrant> GrantedFiles { get; set; } = [];
-    public List<FileGrant> IssuedFileGrants { get; set; } = [];
 
     public static string NormalizeUsername(string username) => username.Trim().ToLowerInvariant();
 }

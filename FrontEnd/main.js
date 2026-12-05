@@ -1,5 +1,8 @@
 const files = new Map();
 let currentPage = 1;
+// Collections the user knows of (GET /api/collections) and the one being browsed; null shows all files.
+let collections = [];
+let activeCollectionId = null;
 const API_URL = window.location.origin;
 const REFRESH_LOCAL_KEY = "bitnest.refresh.local";
 const REFRESH_SESSION_KEY = "bitnest.refresh.session";
@@ -273,9 +276,11 @@ function renderStorageUsage() {
     }
     const hint = document.getElementById("uploadLimitHint");
     if (hint) {
-        hint.textContent = authState.maxUploadBytes === null
+        const limit = authState.maxUploadBytes === null
             ? "Any file size"
             : `Up to ${formatFileSize(authState.maxUploadBytes)} per file`;
+        const target = activeCollection();
+        hint.textContent = target ? `${limit}. Goes into ${target.name}` : limit;
     }
 }
 
@@ -336,11 +341,19 @@ function isValidAuthForm() {
 
 function loadCurrentPage() { loadFiles(currentPage); }
 
+// After anything that changes files or collections: the page, the storage meter and the collection counts.
+function reloadAll() {
+    loadCurrentPage();
+    refreshStorageUsage();
+    loadCollections();
+}
+
 function enterAppState() {
     showAppView();
     showFilesView();
     currentPage = 1;
     loadCurrentPage();
+    loadCollections();
 }
 
 async function performAuth(action) {
@@ -425,14 +438,23 @@ async function loadFiles(page) {
     list.innerHTML = "";
     renderPager(page, null);
 
-    const response = await fetch(`${API_URL}/Storage/${page}`, { method: "GET", headers: authHeaders() });
+    const url = `${API_URL}/Storage/${page}` + (activeCollectionId === null ? "" : `?collectionId=${activeCollectionId}`);
+    const response = await fetch(url, { method: "GET", headers: authHeaders() });
 
     let data;
+    if (response.status === 404 && activeCollectionId !== null) {
+        // The collection was deleted or access to it was revoked: fall back to all files.
+        activeCollectionId = null;
+        currentPage = 1;
+        renderCollections();
+        loadFiles(1);
+        return;
+    }
     if (response.status === 401) {
         const refreshed = await refreshSession(false);
         if (!refreshed) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
         // Retry with new token
-        const retry = await fetch(`${API_URL}/Storage/${page}`, { method: "GET", headers: authHeaders() });
+        const retry = await fetch(url, { method: "GET", headers: authHeaders() });
         if (retry.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
         if (!retry.ok) return;
         data = await readJsonSafe(retry);
@@ -446,7 +468,11 @@ async function loadFiles(page) {
     renderPager(page, data.length);
     const empty = document.getElementById("filesEmpty");
     if (empty) {
-        empty.textContent = page === 1 ? "No files here yet. Drop one above to upload it." : "No more files.";
+        const canUpload = activeCollectionId === null || activeCollection()?.canAdd === true;
+        empty.textContent = page > 1 ? "No more files."
+            : activeCollectionId === null ? "No files here yet. Drop one above to upload it."
+            : canUpload ? "This collection is empty. Drop a file above, or add one from All files."
+            : "This collection is empty.";
         setViewVisible(empty, data.length === 0);
     }
 
@@ -484,6 +510,27 @@ async function loadFiles(page) {
         fileInfo.appendChild(fileNameContainer);
         fileInfo.appendChild(sizeSpan);
 
+        const memberships = Array.isArray(f.Collections) ? f.Collections : [];
+        if (memberships.length > 0) {
+            const chips = document.createElement("div");
+            chips.className = "file-collections";
+            memberships.forEach(c => {
+                // Collections the user cannot open are still shown to the uploader, but not as links.
+                const chip = document.createElement(c.CanOpen ? "button" : "span");
+                chip.className = c.CanOpen ? "collection-chip" : "collection-chip locked";
+                chip.textContent = c.Name;
+                if (c.CanOpen) {
+                    chip.type = "button";
+                    chip.title = `Open ${c.Name}`;
+                    chip.addEventListener("click", () => selectCollection(c.Id));
+                } else {
+                    chip.title = "You can't open this collection, but your file is in it";
+                }
+                chips.appendChild(chip);
+            });
+            fileInfo.appendChild(chips);
+        }
+
         const fileControls = document.createElement("div");
         fileControls.className = "file-controls";
 
@@ -498,11 +545,28 @@ async function loadFiles(page) {
         shareButton.className = "ghost share-btn";
         shareButton.addEventListener("click", () => openShareModal(f.Id, f.FileName));
 
+        const collectionsButton = document.createElement("button");
+        collectionsButton.textContent = "Collections";
+        collectionsButton.className = "ghost";
+        collectionsButton.addEventListener("click", () => openFileCollections(f.Id));
+
         fileControls.appendChild(downloadButton);
         fileControls.appendChild(shareButton);
+        fileControls.appendChild(collectionsButton);
 
-        // Only the owner may delete; users who were granted access get no Delete button.
-        if (f.IsOwner === true) {
+        // Inside a collection, files can be taken out of it (the file itself stays).
+        const here = memberships.find(c => c.Id === activeCollectionId);
+        if (here && here.CanUnlink) {
+            const unlinkButton = document.createElement("button");
+            unlinkButton.textContent = "Remove";
+            unlinkButton.className = "ghost";
+            unlinkButton.title = "Take the file out of this collection; it is not deleted";
+            unlinkButton.addEventListener("click", () => unlinkFile(activeCollectionId, f.Id));
+            fileControls.appendChild(unlinkButton);
+        }
+
+        // Deleting needs the uploader or a remove right on one of the file's collections.
+        if (f.CanDelete === true) {
             const deleteButton = document.createElement("button");
             deleteButton.textContent = "Delete";
             deleteButton.className = "danger";
@@ -516,8 +580,35 @@ async function loadFiles(page) {
     });
 }
 
+// The warning shown before deleting a file that other people can reach; empty when nobody else is affected.
+function deletionWarning(fileName, impact) {
+    const named = Array.isArray(impact?.sharedCollections) ? impact.sharedCollections : [];
+    const hidden = impact?.otherSharedCollections || 0;
+    const links = impact?.activeShareLinks || 0;
+    if (named.length === 0 && hidden === 0 && links === 0) return "";
+    const lines = [`Delete "${fileName}" for everyone? This cannot be undone.`];
+    if (named.length > 0 || hidden > 0) {
+        const others = hidden > 0 ? `${named.length > 0 ? " and " : ""}${hidden} other collection${hidden === 1 ? "" : "s"}` : "";
+        lines.push(`Other people can reach it through ${named.map(n => `"${n}"`).join(", ")}${others}. It will disappear from all of them.`);
+    }
+    if (links > 0) lines.push(`${links} active share link${links === 1 ? "" : "s"} to it will stop working.`);
+    return lines.join("\n\n");
+}
+
 async function deleteFile(fileId) {
     if (!(await ensureAuthenticatedForAction())) return;
+
+    const impactResponse = await fetch(`${API_URL}/Storage/${fileId}/deletion-impact`, { method: "GET", headers: authHeaders() });
+    if (impactResponse.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
+    if (impactResponse.status === 404) { show404View(); return; }
+    if (impactResponse.status === 403) {
+        const body = await readJsonSafe(impactResponse);
+        alert(normalizeErrorMessage(body, "You are not allowed to delete this file."));
+        return;
+    }
+    if (!impactResponse.ok) { alert("Could not check who else uses this file. Please try again."); return; }
+    const warning = deletionWarning(files.get(fileId)?.FileName || "this file", await readJsonSafe(impactResponse));
+    if (warning && !confirm(warning)) return;
 
     const response = await fetch(`${API_URL}/Storage/${fileId}`, { method: "DELETE", headers: authHeaders() });
 
@@ -525,10 +616,10 @@ async function deleteFile(fileId) {
     if (response.status === 404) { show404View(); return; }
     if (response.status === 403) {
         const body = await readJsonSafe(response);
-        alert(normalizeErrorMessage(body, "Only the owner can delete this file."));
+        alert(normalizeErrorMessage(body, "You are not allowed to delete this file."));
         return;
     }
-    if (response.ok) { loadCurrentPage(); refreshStorageUsage(); } else { show404View(); }
+    if (response.ok) reloadAll(); else show404View();
 }
 
 async function downloadFile(fileId) {
@@ -565,6 +656,354 @@ async function prevPage() {
     loadFiles(currentPage);
 }
 
+// ─── Collections ──────────────────────────────────────────────────────────────
+
+function activeCollection() {
+    return activeCollectionId === null ? null : collections.find(c => c.id === activeCollectionId) || null;
+}
+
+// Sends a JSON request with the access token; signs out on 401. Returns the response, or null when signed out.
+async function sendJson(method, path, body) {
+    if (!(await ensureAuthenticatedForAction())) return null;
+    const headers = authHeaders(body === undefined ? {} : { "Content-Type": "application/json" });
+    const response = await fetch(`${API_URL}${path}`,
+        { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (response.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return null; }
+    return response;
+}
+
+async function loadCollections() {
+    const response = await fetch(`${API_URL}/api/collections`, { method: "GET", headers: authHeaders() });
+    if (!response.ok) return;
+    const data = await readJsonSafe(response);
+    if (!Array.isArray(data)) return;
+    collections = data;
+    if (activeCollectionId !== null && !activeCollection()) {
+        // Deleted, or access revoked, since it was opened.
+        activeCollectionId = null;
+        currentPage = 1;
+        loadCurrentPage();
+    }
+    renderCollections();
+}
+
+function describeRights(c) {
+    if (c.isCreator) {
+        return c.memberCount > 0 ? `Shared with ${c.memberCount} ${c.memberCount === 1 ? "person" : "people"}` : "Only you";
+    }
+    const rights = [c.canViewDownload && "view and download", c.canAdd && "add files", c.canRemove && "remove files"].filter(Boolean);
+    return `Created by ${c.createdBy}. You can ${rights.join(", ")}.`;
+}
+
+function renderCollections() {
+    const bar = document.getElementById("collectionBar");
+    if (bar) {
+        bar.innerHTML = "";
+        const chip = (label, id, count) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "collection-tab";
+            button.setAttribute("aria-pressed", String(activeCollectionId === id));
+            button.textContent = label;
+            if (typeof count === "number") {
+                const badge = document.createElement("span");
+                badge.className = "collection-count";
+                badge.textContent = String(count);
+                button.appendChild(badge);
+            }
+            button.addEventListener("click", () => selectCollection(id));
+            bar.appendChild(button);
+        };
+        chip("All files", null);
+        // Collections the user may only add to or remove from cannot be opened; they appear in the file dialog.
+        collections.filter(c => c.canViewDownload).forEach(c => chip(c.name, c.id, c.fileCount));
+    }
+
+    const active = activeCollection();
+    setViewVisible(document.getElementById("collectionHeader"), active !== null);
+    if (active) {
+        document.getElementById("collectionTitle").textContent = active.name;
+        document.getElementById("collectionMeta").textContent = describeRights(active);
+        ["membersButton", "renameCollectionButton", "deleteCollectionButton"]
+            .forEach(id => setViewVisible(document.getElementById(id), active.isCreator));
+    }
+    // Uploading into a collection needs the add right on it.
+    setViewVisible(dropZone, active === null || active.canAdd);
+    renderStorageUsage();
+}
+
+async function selectCollection(collectionId) {
+    if (!(await ensureAuthenticatedForAction())) return;
+    activeCollectionId = collectionId;
+    currentPage = 1;
+    renderCollections();
+    loadCurrentPage();
+}
+
+// Create and rename share one small dialog.
+let collectionNameTarget = null;
+
+function openCollectionNameModal(collection) {
+    collectionNameTarget = collection;
+    document.getElementById("collectionNameTitle").textContent = collection ? "Rename collection" : "New collection";
+    document.getElementById("collectionNameInput").value = collection ? collection.name : "";
+    setModalError("collectionNameError", "");
+    document.getElementById("collectionNameModal").style.display = "flex";
+    document.getElementById("collectionNameInput").focus();
+}
+
+function setModalError(id, message) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = message;
+    el.classList.toggle("hidden", !message);
+}
+
+async function saveCollectionName() {
+    const name = document.getElementById("collectionNameInput").value.trim();
+    if (!name) { setModalError("collectionNameError", "Give the collection a name."); return; }
+    const target = collectionNameTarget;
+    const response = target
+        ? await sendJson("PATCH", `/api/collections/${target.id}`, { name })
+        : await sendJson("POST", "/api/collections", { name });
+    if (!response) return;
+    if (!response.ok) {
+        setModalError("collectionNameError", normalizeErrorMessage(await readJsonSafe(response), "The collection could not be saved."));
+        return;
+    }
+    document.getElementById("collectionNameModal").style.display = "none";
+    if (!target) {
+        const created = await readJsonSafe(response);
+        if (created && typeof created.id === "number") {
+            activeCollectionId = created.id;
+            currentPage = 1;
+            loadCurrentPage();
+        }
+    }
+    loadCollections();
+}
+
+async function deleteActiveCollection() {
+    const active = activeCollection();
+    if (!active) return;
+    const count = active.fileCount || 0;
+    const message = count > 0
+        ? `Delete "${active.name}" and the ${count} file${count === 1 ? "" : "s"} in it?\n\n` +
+          "The files are deleted for everyone: including files other people uploaded, and wherever else they are " +
+          "(other collections, share links). This cannot be undone."
+        : `Delete the empty collection "${active.name}"? No files are affected.`;
+    if (!confirm(message)) return;
+    const response = await sendJson("DELETE", `/api/collections/${active.id}${count > 0 ? "?confirm=true" : ""}`);
+    if (!response) return;
+    if (response.status === 409) {
+        // Files arrived since the list was loaded.
+        const body = await readJsonSafe(response);
+        alert(`Files were added to "${active.name}" in the meantime (${body?.fileCount ?? "some"} now). Nothing was deleted; check them and try again.`);
+        loadCollections();
+        return;
+    }
+    if (!response.ok) { alert(normalizeErrorMessage(await readJsonSafe(response), "The collection could not be deleted.")); return; }
+    activeCollectionId = null;
+    currentPage = 1;
+    reloadAll();
+}
+
+async function unlinkFile(collectionId, fileId) {
+    const response = await sendJson("DELETE", `/api/collections/${collectionId}/files/${fileId}`);
+    if (!response) return false;
+    if (!response.ok && response.status !== 404) {
+        alert(normalizeErrorMessage(await readJsonSafe(response), "The file could not be taken out of the collection."));
+        return false;
+    }
+    loadCurrentPage();
+    loadCollections();
+    return true;
+}
+
+// ─── A file's collections ─────────────────────────────────────────────────────
+
+let fileCollectionsTarget = null;
+
+function openFileCollections(fileId) {
+    const file = files.get(fileId);
+    if (!file) return;
+    fileCollectionsTarget = fileId;
+    document.getElementById("fileCollectionsFileName").textContent = file.FileName;
+    setModalError("fileCollectionsError", "");
+
+    const memberships = Array.isArray(file.Collections) ? file.Collections : [];
+    const list = document.getElementById("fileCollectionsList");
+    list.innerHTML = "";
+    if (memberships.length === 0) {
+        const li = document.createElement("li");
+        li.className = "muted";
+        li.textContent = "Not in any collection.";
+        list.appendChild(li);
+    }
+    memberships.forEach(c => {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = c.Name;
+        li.appendChild(name);
+        if (c.CanUnlink) {
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "ghost";
+            remove.textContent = "Remove";
+            remove.addEventListener("click", async () => {
+                if (await unlinkFile(c.Id, fileId)) document.getElementById("fileCollectionsModal").style.display = "none";
+            });
+            li.appendChild(remove);
+        }
+        list.appendChild(li);
+    });
+
+    const select = document.getElementById("addToCollectionSelect");
+    select.innerHTML = "";
+    const addable = collections.filter(c => c.canAdd && !memberships.some(m => m.Id === c.id));
+    addable.forEach(c => {
+        const option = document.createElement("option");
+        option.value = String(c.id);
+        option.textContent = c.name;
+        select.appendChild(option);
+    });
+    select.value = addable.length > 0 ? String(addable[0].id) : "";
+    setViewVisible(document.getElementById("addToCollectionRow"), addable.length > 0);
+    document.getElementById("fileCollectionsModal").style.display = "flex";
+}
+
+async function addFileToSelectedCollection() {
+    const collectionId = parseInt(document.getElementById("addToCollectionSelect").value, 10);
+    if (!fileCollectionsTarget || isNaN(collectionId)) return;
+    const response = await sendJson("POST", `/api/collections/${collectionId}/files`, { fileIds: [fileCollectionsTarget] });
+    if (!response) return;
+    if (!response.ok) {
+        setModalError("fileCollectionsError", normalizeErrorMessage(await readJsonSafe(response), "The file could not be added."));
+        return;
+    }
+    document.getElementById("fileCollectionsModal").style.display = "none";
+    loadCurrentPage();
+    loadCollections();
+}
+
+// ─── Members ──────────────────────────────────────────────────────────────────
+
+const RIGHTS = [["canViewDownload", "View & download"], ["canAdd", "Add"], ["canRemove", "Remove"]];
+
+async function openMembers() {
+    const active = activeCollection();
+    if (!active || !active.isCreator) return;
+    document.getElementById("membersTitle").textContent = `Members of ${active.name}`;
+    document.getElementById("memberUsernameInput").value = "";
+    setModalError("membersError", "");
+    document.getElementById("membersModal").style.display = "flex";
+    await loadMembers();
+}
+
+async function loadMembers() {
+    const active = activeCollection();
+    if (!active) return;
+    const list = document.getElementById("membersList");
+    const response = await sendJson("GET", `/api/collections/${active.id}/members`);
+    if (!response) return;
+    const members = response.ok ? await readJsonSafe(response) : null;
+    list.innerHTML = "";
+    if (!Array.isArray(members)) { setModalError("membersError", "Members could not be loaded."); return; }
+    if (members.length === 0) {
+        const li = document.createElement("li");
+        li.className = "muted";
+        li.textContent = "Nobody else has access yet.";
+        list.appendChild(li);
+    }
+    members.forEach(member => {
+        const li = document.createElement("li");
+        li.className = "member-row";
+        li.dataset.username = member.username;
+        const name = document.createElement("span");
+        name.className = "member-name";
+        name.textContent = member.username;
+        li.appendChild(name);
+        const rights = document.createElement("div");
+        rights.className = "member-rights";
+        RIGHTS.forEach(([key, label]) => {
+            const field = document.createElement("label");
+            field.className = "checkbox-field";
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.className = "member-right";
+            box.dataset.right = key;
+            box.checked = member[key] === true;
+            box.addEventListener("change", () => saveMember(member.username, li));
+            const text = document.createElement("span");
+            text.textContent = label;
+            field.appendChild(box);
+            field.appendChild(text);
+            rights.appendChild(field);
+        });
+        li.appendChild(rights);
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "ghost";
+        remove.textContent = "Remove";
+        remove.addEventListener("click", () => putMember(member.username, false, false, false));
+        li.appendChild(remove);
+        list.appendChild(li);
+    });
+}
+
+function saveMember(username, row) {
+    const value = key => Array.from(row.querySelectorAll(".member-right")).find(box => box.dataset.right === key)?.checked === true;
+    return putMember(username, value("canViewDownload"), value("canAdd"), value("canRemove"));
+}
+
+async function putMember(username, canViewDownload, canAdd, canRemove) {
+    const active = activeCollection();
+    if (!active) return;
+    setModalError("membersError", "");
+    const response = await sendJson("PUT", `/api/collections/${active.id}/members/${encodeURIComponent(username)}`,
+        { canViewDownload, canAdd, canRemove });
+    if (!response) return;
+    if (!response.ok) {
+        setModalError("membersError", normalizeErrorMessage(await readJsonSafe(response), "The rights could not be saved."));
+        return;
+    }
+    await loadMembers();
+    loadCollections();
+}
+
+async function addMember() {
+    const input = document.getElementById("memberUsernameInput");
+    const username = input.value.trim();
+    if (!username) { setModalError("membersError", "Enter a username."); return; }
+    const view = document.getElementById("newMemberView").checked;
+    const add = document.getElementById("newMemberAdd").checked;
+    const remove = document.getElementById("newMemberRemove").checked;
+    if (!view && !add && !remove) { setModalError("membersError", "Choose at least one right."); return; }
+    await putMember(username, view, add, remove);
+    if (document.getElementById("membersError").classList.contains("hidden")) input.value = "";
+}
+
+function setupCollectionEvents() {
+    const on = (id, handler) => document.getElementById(id)?.addEventListener("click", handler);
+    on("newCollectionButton", () => openCollectionNameModal(null));
+    on("renameCollectionButton", () => openCollectionNameModal(activeCollection()));
+    on("deleteCollectionButton", deleteActiveCollection);
+    on("membersButton", openMembers);
+    on("saveCollectionNameBtn", saveCollectionName);
+    on("cancelCollectionNameBtn", () => { document.getElementById("collectionNameModal").style.display = "none"; });
+    on("addToCollectionBtn", addFileToSelectedCollection);
+    on("closeFileCollectionsBtn", () => { document.getElementById("fileCollectionsModal").style.display = "none"; });
+    on("addMemberBtn", addMember);
+    on("closeMembersBtn", () => { document.getElementById("membersModal").style.display = "none"; });
+    document.getElementById("collectionNameInput")?.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); saveCollectionName(); }
+    });
+    ["collectionNameModal", "fileCollectionsModal", "membersModal"].forEach(id => {
+        const modal = document.getElementById(id);
+        modal?.addEventListener("click", e => { if (e.target === modal) modal.style.display = "none"; });
+    });
+}
+
 // ─── Upload ───────────────────────────────────────────────────────────────────
 
 async function uploadFile() {
@@ -594,6 +1033,7 @@ async function uploadFile() {
 
     const formData = new FormData();
     formData.append("formFile", file);
+    if (activeCollectionId !== null) formData.append("collectionIds", String(activeCollectionId));
 
     dropZone.classList.add("uploading");
     if (loader) loader.style.display = "block";
@@ -624,7 +1064,7 @@ async function uploadFile() {
     xhr.onload = () => {
         resetUploadState();
         if (xhr.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
-        if (xhr.status >= 200 && xhr.status < 300) { loadCurrentPage(); refreshStorageUsage(); return; }
+        if (xhr.status >= 200 && xhr.status < 300) { reloadAll(); return; }
         let body = null;
         try { body = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
         if (xhr.status === 413 && !body) body = { message: "The file is larger than the server accepts." };
@@ -784,8 +1224,12 @@ async function initializeApplication() {
     setupAuthEvents();
     setupFileEvents();
     setupShareModalEvents();
+    setupCollectionEvents();
     await bootstrapAuthGate();
-    if (authContainer && authContainer.classList.contains("view-hidden")) loadFiles(currentPage);
+    if (authContainer && authContainer.classList.contains("view-hidden")) {
+        loadFiles(currentPage);
+        loadCollections();
+    }
 }
 
 // ─── Globals for inline HTML onclick ─────────────────────────────────────────

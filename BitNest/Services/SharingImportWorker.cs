@@ -14,12 +14,17 @@ public sealed class SharingImporter(AppDbContext db, StorageService storage, Sha
                 ?? throw new InvalidDataException("Incoming upload belongs to an unknown slot.");
             if (!await db.Users.AnyAsync(x => x.Id == owner.OwnerUserId && x.IsActive, ct))
                 throw new InvalidDataException("Incoming upload owner is disabled or missing.");
+            // The slot's collections, minus any deleted since or that the owner may no longer add to: the
+            // file is still imported into the owner's storage, just not into those collections.
+            var collectionIds = await db.UploadSlotCollections.Where(x => x.UploadSlotOwnerId == owner.Id)
+                .Select(x => x.Collection).Where(AccessRules.CanAdd(owner.OwnerUserId))
+                .Select(x => x.Id).ToListAsync(ct);
             await using var stream = await client.OpenIncomingAsync(incoming.Id, ct);
             var name = Path.GetFileName(incoming.FileName);
             var file = new IncomingFormFile(stream, incoming.FileSize, name);
-            // Metadata and the unique receipt are a single DB insert. Retry after a lost ACK is harmless.
+            // Metadata, collection links and the unique receipt are one transaction. Retry after a lost ACK is harmless.
             await storage.UploadFile(file, name, Path.GetExtension(name), owner.OwnerUserId, ct,
-                incoming.Id, incoming.ContentHash);
+                incoming.Id, incoming.ContentHash, collectionIds);
         }
         await client.AcknowledgeAsync(incoming.Id, ct);
     }

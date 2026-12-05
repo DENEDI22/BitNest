@@ -23,6 +23,13 @@ Alle geplanten Features für diesen Milestone sind implementiert.
   - `DELETE /Storage/{id}` – Datei löschen
 - Vanilla JavaScript Frontend mit Upload, Download und paginierter Dateiliste
 
+### Sammlungen (Collections)
+- Flache Gruppierung von Dateien statt Ordnern und Tags: eine Datei kann in mehreren Sammlungen liegen, ohne kopiert zu werden
+- Der Ersteller vergibt pro Benutzer drei unabhängige Rechte: Ansehen & Herunterladen, Hinzufügen, Entfernen
+- Hochladen direkt in eine Sammlung; Upload-Slots können empfangene Dateien in Sammlungen ablegen
+- Warnung vor dem Löschen von Dateien, die andere über Sammlungen oder Share-Links erreichen
+- Spezifikation, Umsetzungsentscheidungen und API: [docs/collections.md](docs/collections.md)
+
 ### Authentifizierung & Sessions (Phase 6)
 - Benutzer-Registrierung, Login und Logout
 - JWT Access Token + Refresh Token Rotation
@@ -30,7 +37,7 @@ Alle geplanten Features für diesen Milestone sind implementiert.
 
 ### Benutzerverwaltung & Zugriffskontrolle (Phase 7)
 - Admin-Bereich: Benutzer auflisten, deaktivieren, neu anlegen
-- Dateimetadaten werden nur für eigene oder freigegebene Dateien zurückgegeben
+- Dateimetadaten werden nur für eigene oder über Sammlungen freigegebene Dateien zurückgegeben
 - Download und Delete lehnen Zugriff für nicht autorisierte Benutzer ab
 
 ### Sharepoint – Ablaufende Download-Links (Phase 8)

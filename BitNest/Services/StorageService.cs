@@ -27,14 +27,17 @@ public class StorageService
         this.sharingClient = sharingClient;
     }
 
-    public async Task<string> UploadFile(
+    /// <param name="collectionIds">Collections to put the new file in. The caller has checked the add right;
+    /// the links are created in the same transaction as the file.</param>
+    public async Task<FileMetadata> UploadFile(
         IFormFile formFile,
         string fileName,
         string extension,
         int ownerUserId = 0,
         CancellationToken cancellationToken = default,
         Guid? incomingUploadId = null,
-        string? expectedHash = null)
+        string? expectedHash = null,
+        IReadOnlyCollection<int>? collectionIds = null)
     {
         // Fail before streaming anything to disk when the size is already known to be over quota.
         await EnsureWithinQuotaAsync(ownerUserId, formFile.Length, cancellationToken);
@@ -107,7 +110,7 @@ public class StorageService
                     $"SELECT 1 FROM \"Users\" WHERE \"Id\" = {ownerUserId} FOR UPDATE", cancellationToken);
             await EnsureWithinQuotaAsync(ownerUserId, formFile.Length, cancellationToken);
 
-            ctx.Files.Add(new FileMetadata
+            var metadata = new FileMetadata
             {
                 Name = fileName,
                 Extention = extension,
@@ -116,11 +119,14 @@ public class StorageService
                 IsUploaded = true,
                 OwnerUserId = ownerUserId,
                 IncomingUploadId = incomingUploadId
-            });
+            };
+            foreach (var collectionId in (collectionIds ?? []).Distinct())
+                metadata.Collections.Add(new CollectionFile { CollectionId = collectionId, AddedByUserId = ownerUserId });
+            ctx.Files.Add(metadata);
             await ctx.SaveChangesAsync(cancellationToken);
             if (transaction != null) await transaction.CommitAsync(cancellationToken);
 
-            return fileName;
+            return metadata;
         }
         catch (StorageQuotaExceededException)
         {
@@ -173,56 +179,77 @@ public class StorageService
         return await ctx.Files.FirstAsync(x => x.Id == fileId && !x.IsDeleted && x.IsUploaded && x.ContentHash != "");
     }
 
+    /// <summary>
+    /// Deletes a file globally: public copies are revoked first (fail closed), then the file is hidden from
+    /// everyone and taken out of every collection. The stored object stays; it may back other files.
+    /// </summary>
     public async Task SafeDeleteFile(int fileId)
     {
         var metadata = await GetMetadataByIdAsync(fileId);
-        // Fail closed: private deletion only succeeds after all public copies are revoked.
         if (sharingClient == null) throw new InvalidOperationException("Sharing must be configured before deleting files.");
         if (!await sharingClient.DeleteAsync($"internal/files/{fileId}"))
             throw new HttpRequestException("Sharing did not confirm file revocation.");
         metadata.IsDeleted = true;
+        ctx.CollectionFiles.RemoveRange(await ctx.CollectionFiles.Where(x => x.FileId == fileId).ToListAsync());
         await ctx.SaveChangesAsync();
     }
 
-    public async Task<string> GetFilesAsJsonAsync(int pageNumber, int currentUserId)
+    /// <summary>One page (50 files) of the files the user can see, optionally only those in one collection.</summary>
+    public async Task<List<FileMetadataDTO>> ListFilesAsync(int pageNumber, int currentUserId, int? collectionId = null)
     {
-        var fileMetadataDtos = await ctx.Files
-            .Where(x => !x.IsDeleted && x.IsUploaded && x.ContentHash != "")
-            .Where(x => x.OwnerUserId == currentUserId || x.Grants.Any(g => g.GrantedUserId == currentUserId))
+        var query = ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanView(currentUserId));
+        if (collectionId is { } id) query = query.Where(x => x.Collections.Any(cf => cf.CollectionId == id));
+        var canDelete = AccessRules.CanDelete(currentUserId);
+        var page = await query
             .OrderBy(x => x.Id)
             .Skip((pageNumber - 1) * 50)
             .Take(50)
-            .Select(x => new FileMetadataDTO
+            .Select(x => new
             {
-                FileName = x.Name,
-                Id = x.Id,
-                Size = x.Size,
-                IsOwner = x.OwnerUserId == currentUserId
+                x.Id, x.Name, x.Size, x.OwnerUserId,
+                Collections = x.Collections
+                    .Where(cf => x.OwnerUserId == currentUserId || cf.Collection.CreatedByUserId == currentUserId
+                                 || cf.Collection.Permissions.Any(p => p.UserId == currentUserId))
+                    .Select(cf => new
+                    {
+                        cf.CollectionId,
+                        cf.Collection.Name,
+                        IsCreator = cf.Collection.CreatedByUserId == currentUserId,
+                        Permission = cf.Collection.Permissions.FirstOrDefault(p => p.UserId == currentUserId)
+                    })
+                    .ToList()
             })
             .ToListAsync();
-        return JsonSerializer.Serialize(fileMetadataDtos);
+        var pageIds = page.Select(p => p.Id).ToList();
+        var deletable = await query.Where(canDelete).Where(x => pageIds.Contains(x.Id))
+            .Select(x => x.Id).ToListAsync();
+
+        return page.Select(x => new FileMetadataDTO
+        {
+            Id = x.Id,
+            FileName = x.Name,
+            Size = x.Size,
+            IsOwner = x.OwnerUserId == currentUserId,
+            CanDelete = deletable.Contains(x.Id),
+            Collections = x.Collections.OrderBy(c => c.Name).ThenBy(c => c.CollectionId).Select(c => new FileCollectionDTO
+            {
+                Id = c.CollectionId,
+                Name = c.Name,
+                CanOpen = c.IsCreator || c.Permission?.CanViewDownload == true,
+                // The uploader may always take their own file out of a collection, even one they cannot open.
+                CanUnlink = c.IsCreator || c.Permission?.CanRemove == true || x.OwnerUserId == currentUserId
+            }).ToList()
+        }).ToList();
     }
 
-    public async Task<bool> CanAccessFileAsync(int fileId, int currentUserId)
-    {
-        var file = await ctx.Files
-            .Include(x => x.Grants)
-            .FirstOrDefaultAsync(x => x.Id == fileId && !x.IsDeleted && x.IsUploaded && x.ContentHash != "");
+    public async Task<string> GetFilesAsJsonAsync(int pageNumber, int currentUserId, int? collectionId = null) =>
+        JsonSerializer.Serialize(await ListFilesAsync(pageNumber, currentUserId, collectionId));
 
-        if (file == null)
-            return false;
+    public Task<bool> CanAccessFileAsync(int fileId, int currentUserId) =>
+        ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanView(currentUserId)).AnyAsync(x => x.Id == fileId);
 
-        // Owner can always access
-        if (file.OwnerUserId == currentUserId)
-            return true;
-
-        // Check if user has a grant
-        return file.Grants.Any(g => g.GrantedUserId == currentUserId);
-    }
-
-    public Task<bool> IsOwnerAsync(int fileId, int currentUserId) =>
-        ctx.Files.AnyAsync(x => x.Id == fileId && x.OwnerUserId == currentUserId
-                                && !x.IsDeleted && x.IsUploaded && x.ContentHash != "");
+    public Task<bool> CanDeleteFileAsync(int fileId, int currentUserId) =>
+        ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanDelete(currentUserId)).AnyAsync(x => x.Id == fileId);
 
     private string GetObjectPath(string contentHash)
     {

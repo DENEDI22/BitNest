@@ -117,6 +117,9 @@ public class LinksPageTests
     public Task Creating_upload_slot_posts_choices_shows_url_and_reloads_list() => Run(SignedIn("[]") + """
         element('newUploadSlotBtn').click();
         assert.equal(hidden('uploadSlotForm'), false);
+        await tick();
+        await respondTo('GET', '/api/collections', 200, []);
+        assert.equal(hidden('uploadSlotCollectionsField'), true, 'no collections to offer');
         element('uploadSlotExpiryPresets').querySelectorAll('.preset-btn').find(b => b.dataset.hours === '24').click();
         element('uploadSlotCountPresets').querySelectorAll('.preset-btn').find(b => b.dataset.count === '5').click();
         assert.equal(element('uploadSlotCustomCount').value, '5');
@@ -148,6 +151,8 @@ public class LinksPageTests
     [Fact]
     public Task Creating_upload_slot_without_description_sends_null() => Run(SignedIn("[]") + """
         element('newUploadSlotBtn').click();
+        await tick();
+        await respondTo('GET', '/api/collections', 200, []);
         element('uploadSlotCustomExpiry').value = '2099-01-01T12:00';
         element('uploadSlotCustomExpiry').dispatch('change');
         element('uploadSlotCustomCount').value = '3';
@@ -155,7 +160,7 @@ public class LinksPageTests
         element('createSlotBtn').click();
         await tick();
         const sent = JSON.parse(pending[0].options.body);
-        assert.deepEqual(sent, { expiresAt: new Date('2099-01-01T12:00').toISOString(), description: null, maxFileCount: 3 });
+        assert.deepEqual(sent, { expiresAt: new Date('2099-01-01T12:00').toISOString(), description: null, maxFileCount: 3, collectionIds: [] });
         await respondTo('POST', '/api/sharepoint/slots', 201, { id: 8, url: 'u' });
         await respondTo('GET', '/api/sharepoint/links', 200, []);
         """);
@@ -163,6 +168,8 @@ public class LinksPageTests
     [Fact]
     public Task Creating_upload_slot_requires_expiry_and_count() => Run(SignedIn("[]") + """
         element('newUploadSlotBtn').click();
+        await tick();
+        await respondTo('GET', '/api/collections', 200, []);
         element('uploadSlotCountPresets').querySelectorAll('.preset-btn')[0].click();
         element('createSlotBtn').click();
         await tick();
@@ -173,14 +180,37 @@ public class LinksPageTests
     [Fact]
     public Task Creating_upload_slot_failure_alerts_and_keeps_form_open() => Run(SignedIn("[]") + """
         element('newUploadSlotBtn').click();
+        await tick();
+        await respondTo('GET', '/api/collections', 500);
         element('uploadSlotExpiryPresets').querySelectorAll('.preset-btn')[0].click();
         element('uploadSlotCountPresets').querySelectorAll('.preset-btn')[0].click();
         element('createSlotBtn').click();
         await tick();
         await respondTo('POST', '/api/sharepoint/slots', 400, { message: 'Max file count must be at least 1.' });
-        assert.deepEqual(alerts, ['Failed to create upload slot.']);
+        assert.deepEqual(alerts, ['Max file count must be at least 1.']);
         assert.equal(element('createSlotBtn').disabled, false);
         assert.equal(hidden('uploadSlotForm'), false);
         assert.equal(hidden('uploadSlotResult'), true);
+        """);
+
+    [Fact]
+    public Task Upload_slot_offers_only_collections_the_user_can_add_to_and_sends_the_chosen_ones() => Run(SignedIn("[]") + """
+        element('newUploadSlotBtn').click();
+        await tick();
+        await respondTo('GET', '/api/collections', 200, [
+            { id: 1, name: 'Photos <b>', canAdd: true },
+            { id: 2, name: 'Read only', canAdd: false },
+            { id: 3, name: 'Inbox', canAdd: true }]);
+        assert.equal(hidden('uploadSlotCollectionsField'), false);
+        const boxes = element('uploadSlotCollections').querySelectorAll('.slot-collection');
+        assert.deepEqual(element('uploadSlotCollections').querySelectorAll('span').map(s => s.textContent), ['Photos <b>', 'Inbox']);
+        boxes[1].checked = true;
+        element('uploadSlotExpiryPresets').querySelectorAll('.preset-btn')[0].click();
+        element('uploadSlotCountPresets').querySelectorAll('.preset-btn')[0].click();
+        element('createSlotBtn').click();
+        await tick();
+        assert.deepEqual(JSON.parse(pending[0].options.body).collectionIds, [3]);
+        await respondTo('POST', '/api/sharepoint/slots', 201, { id: 8, url: 'u' });
+        await respondTo('GET', '/api/sharepoint/links', 200, []);
         """);
 }

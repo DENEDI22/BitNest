@@ -230,7 +230,41 @@ let selectedSlotCount = null;
 newUploadSlotBtn.addEventListener("click", () => {
     setVisible(uploadSlotForm, true);
     setVisible(uploadSlotResult, false);
+    loadSlotCollections();
 });
+
+// Collections the user may add to; files received through the slot can be put straight into them.
+// Uploaders never see these names.
+async function loadSlotCollections() {
+    const field = document.getElementById("uploadSlotCollectionsField");
+    const container = document.getElementById("uploadSlotCollections");
+    container.innerHTML = "";
+    setVisible(field, false);
+    const response = await fetchWithAuth(`${API_URL}/api/collections`);
+    if (!response || !response.ok) return;
+    const collections = await readJsonSafe(response);
+    const addable = Array.isArray(collections) ? collections.filter(c => c.canAdd) : [];
+    addable.forEach(c => {
+        const label = document.createElement("label");
+        label.className = "checkbox-field";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.className = "slot-collection";
+        box.value = String(c.id);
+        const text = document.createElement("span");
+        text.textContent = c.name;
+        label.appendChild(box);
+        label.appendChild(text);
+        container.appendChild(label);
+    });
+    setVisible(field, addable.length > 0);
+}
+
+function selectedSlotCollections() {
+    return Array.from(document.getElementById("uploadSlotCollections").querySelectorAll(".slot-collection"))
+        .filter(box => box.checked)
+        .map(box => parseInt(box.value, 10));
+}
 
 cancelSlotBtn.addEventListener("click", () => {
     setVisible(uploadSlotForm, false);
@@ -291,14 +325,19 @@ document.getElementById("createSlotBtn").addEventListener("click", async () => {
     const resp = await fetchWithAuth(`${API_URL}/api/sharepoint/slots`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expiresAt: expiresAt.toISOString(), description, maxFileCount })
+        body: JSON.stringify({ expiresAt: expiresAt.toISOString(), description, maxFileCount,
+            collectionIds: selectedSlotCollections() })
     });
 
     createBtn.disabled = false;
     createBtn.style.opacity = "";
 
     if (!resp) return;
-    if (!resp.ok) { alert("Failed to create upload slot."); return; }
+    if (!resp.ok) {
+        const body = await readJsonSafe(resp);
+        alert(body?.message || "Failed to create upload slot.");
+        return;
+    }
 
     const data = await readJsonSafe(resp);
     setVisible(uploadSlotForm, false);

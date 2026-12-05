@@ -38,11 +38,7 @@ public class PostgresApiTests
 
         var fileId = await host.UploadFileAsync(owner, "report.txt", "postgres bytes");
         await host.UploadFileAsync(owner, "second.txt", "12345");
-        await host.WithDbAsync(async db =>
-        {
-            db.FileGrants.Add(new FileGrant { FileId = fileId, GrantedUserId = grantee.Id, GrantedByUserId = owner.Id });
-            return await db.SaveChangesAsync();
-        });
+        await host.ShareAsync(owner, fileId, grantee);
 
         using var granteeClient = host.ClientFor(grantee);
         var listed = await granteeClient.GetFromJsonAsync<List<FileMetadataDTO>>("/Storage/1");

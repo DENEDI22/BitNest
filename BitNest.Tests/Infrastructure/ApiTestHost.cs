@@ -157,6 +157,38 @@ public sealed class ApiTestHost : IAsyncDisposable
             .Select(x => x.Id).SingleAsync());
     }
 
+    /// <summary>Creates a collection through the API and returns its id.</summary>
+    public async Task<int> CreateCollectionAsync(TestUser creator, string name, params int[] fileIds)
+    {
+        using var client = ClientFor(creator);
+        var response = await client.PostAsJsonAsync("/api/collections", new { name });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetInt32();
+        if (fileIds.Length > 0)
+            Assert.Equal(HttpStatusCode.NoContent,
+                (await client.PostAsJsonAsync($"/api/collections/{id}/files", new { fileIds })).StatusCode);
+        return id;
+    }
+
+    /// <summary>Gives <paramref name="member"/> exactly these rights on the collection, through the API.</summary>
+    public async Task SetMemberAsync(TestUser creator, int collectionId, TestUser member,
+        bool view = true, bool add = false, bool remove = false)
+    {
+        using var client = ClientFor(creator);
+        var response = await client.PutAsJsonAsync($"/api/collections/{collectionId}/members/{member.Username}",
+            new { canViewDownload = view, canAdd = add, canRemove = remove });
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+    }
+
+    /// <summary>Shares one file with another user through a new collection; returns the collection id.</summary>
+    public async Task<int> ShareAsync(TestUser owner, int fileId, TestUser member,
+        bool view = true, bool add = false, bool remove = false)
+    {
+        var id = await CreateCollectionAsync(owner, $"shared-{Guid.NewGuid():N}", fileId);
+        await SetMemberAsync(owner, id, member, view, add, remove);
+        return id;
+    }
+
     public async Task<T> WithDbAsync<T>(Func<AppDbContext, Task<T>> action)
     {
         await using var scope = App.Services.CreateAsyncScope();
@@ -190,6 +222,9 @@ public sealed class ApiTestHost : IAsyncDisposable
 public sealed class FakeSharing : HttpMessageHandler
 {
     public HttpStatusCode RevokeStatus { get; set; } = HttpStatusCode.NoContent;
+
+    /// <summary>Active public download links per file id, as the sharing service would count them.</summary>
+    public ConcurrentDictionary<int, int> ActiveLinks { get; } = new();
     public ConcurrentQueue<string> Requests { get; } = new();
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -198,6 +233,9 @@ public sealed class FakeSharing : HttpMessageHandler
         Requests.Enqueue($"{request.Method} {path}");
         if (request.Method == HttpMethod.Get && path.StartsWith("internal/incoming"))
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Array.Empty<object>()) });
+        if (request.Method == HttpMethod.Get && path.StartsWith("internal/files/") && path.EndsWith("/links"))
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = JsonContent.Create(new { active = ActiveLinks.GetValueOrDefault(int.Parse(path.Split('/')[2])) }) });
         if (request.Method == HttpMethod.Delete && path.StartsWith("internal/files/"))
             return Task.FromResult(new HttpResponseMessage(RevokeStatus));
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));

@@ -22,7 +22,7 @@ namespace BitNest.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("BitNest.Models.FileGrant", b =>
+            modelBuilder.Entity("BitNest.Models.Collection", b =>
                 {
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
@@ -33,25 +33,66 @@ namespace BitNest.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<int>("FileId")
+                    b.Property<int>("CreatedByUserId")
                         .HasColumnType("integer");
 
-                    b.Property<int>("GrantedByUserId")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("GrantedUserId")
-                        .HasColumnType("integer");
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
 
                     b.HasKey("Id");
 
-                    b.HasIndex("GrantedByUserId");
+                    b.HasIndex("CreatedByUserId");
 
-                    b.HasIndex("GrantedUserId");
+                    b.ToTable("Collections");
+                });
 
-                    b.HasIndex("FileId", "GrantedUserId")
-                        .IsUnique();
+            modelBuilder.Entity("BitNest.Models.CollectionFile", b =>
+                {
+                    b.Property<int>("CollectionId")
+                        .HasColumnType("integer");
 
-                    b.ToTable("FileGrants");
+                    b.Property<int>("FileId")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("AddedByUserId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("CollectionId", "FileId");
+
+                    b.HasIndex("AddedByUserId");
+
+                    b.HasIndex("FileId");
+
+                    b.ToTable("CollectionFiles");
+                });
+
+            modelBuilder.Entity("BitNest.Models.CollectionPermission", b =>
+                {
+                    b.Property<int>("CollectionId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("integer");
+
+                    b.Property<bool>("CanAdd")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanRemove")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("CanViewDownload")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("CollectionId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("CollectionPermissions");
                 });
 
             modelBuilder.Entity("BitNest.Models.FileMetadata", b =>
@@ -201,6 +242,21 @@ namespace BitNest.Migrations
                     b.ToTable("SharepointLinks");
                 });
 
+            modelBuilder.Entity("BitNest.Models.UploadSlotCollection", b =>
+                {
+                    b.Property<int>("UploadSlotOwnerId")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("CollectionId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("UploadSlotOwnerId", "CollectionId");
+
+                    b.HasIndex("CollectionId");
+
+                    b.ToTable("UploadSlotCollections");
+                });
+
             modelBuilder.Entity("BitNest.Models.UploadSlotOwner", b =>
                 {
                     b.Property<int>("Id")
@@ -262,31 +318,59 @@ namespace BitNest.Migrations
                     b.ToTable("Users");
                 });
 
-            modelBuilder.Entity("BitNest.Models.FileGrant", b =>
+            modelBuilder.Entity("BitNest.Models.Collection", b =>
                 {
+                    b.HasOne("BitNest.Models.User", "CreatedBy")
+                        .WithMany()
+                        .HasForeignKey("CreatedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CreatedBy");
+                });
+
+            modelBuilder.Entity("BitNest.Models.CollectionFile", b =>
+                {
+                    b.HasOne("BitNest.Models.User", null)
+                        .WithMany()
+                        .HasForeignKey("AddedByUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("BitNest.Models.Collection", "Collection")
+                        .WithMany("Files")
+                        .HasForeignKey("CollectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
                     b.HasOne("BitNest.Models.FileMetadata", "File")
-                        .WithMany("Grants")
+                        .WithMany("Collections")
                         .HasForeignKey("FileId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
-                    b.HasOne("BitNest.Models.User", "GrantedByUser")
-                        .WithMany("IssuedFileGrants")
-                        .HasForeignKey("GrantedByUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.HasOne("BitNest.Models.User", "GrantedUser")
-                        .WithMany("GrantedFiles")
-                        .HasForeignKey("GrantedUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                    b.Navigation("Collection");
 
                     b.Navigation("File");
+                });
 
-                    b.Navigation("GrantedByUser");
+            modelBuilder.Entity("BitNest.Models.CollectionPermission", b =>
+                {
+                    b.HasOne("BitNest.Models.Collection", "Collection")
+                        .WithMany("Permissions")
+                        .HasForeignKey("CollectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
-                    b.Navigation("GrantedUser");
+                    b.HasOne("BitNest.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Collection");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("BitNest.Models.FileMetadata", b =>
@@ -328,6 +412,23 @@ namespace BitNest.Migrations
                     b.Navigation("File");
                 });
 
+            modelBuilder.Entity("BitNest.Models.UploadSlotCollection", b =>
+                {
+                    b.HasOne("BitNest.Models.Collection", "Collection")
+                        .WithMany()
+                        .HasForeignKey("CollectionId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BitNest.Models.UploadSlotOwner", null)
+                        .WithMany()
+                        .HasForeignKey("UploadSlotOwnerId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Collection");
+                });
+
             modelBuilder.Entity("BitNest.Models.UploadSlotOwner", b =>
                 {
                     b.HasOne("BitNest.Models.User", null)
@@ -337,17 +438,20 @@ namespace BitNest.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("BitNest.Models.Collection", b =>
+                {
+                    b.Navigation("Files");
+
+                    b.Navigation("Permissions");
+                });
+
             modelBuilder.Entity("BitNest.Models.FileMetadata", b =>
                 {
-                    b.Navigation("Grants");
+                    b.Navigation("Collections");
                 });
 
             modelBuilder.Entity("BitNest.Models.User", b =>
                 {
-                    b.Navigation("GrantedFiles");
-
-                    b.Navigation("IssuedFileGrants");
-
                     b.Navigation("OwnedFiles");
 
                     b.Navigation("RefreshSessions");

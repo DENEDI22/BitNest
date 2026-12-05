@@ -10,7 +10,10 @@ public class AppDbContext : DbContext
     public DbSet<FileMetadata> Files { get; set; }
     public DbSet<User> Users { get; set; }
     public DbSet<RefreshSession> RefreshSessions { get; set; }
-    public DbSet<FileGrant> FileGrants { get; set; }
+    public DbSet<Collection> Collections { get; set; }
+    public DbSet<CollectionFile> CollectionFiles { get; set; }
+    public DbSet<CollectionPermission> CollectionPermissions { get; set; }
+    public DbSet<UploadSlotCollection> UploadSlotCollections { get; set; }
     public DbSet<SharepointLink> SharepointLinks { get; set; }
     public DbSet<UploadSlotOwner> UploadSlotOwners { get; set; }
 
@@ -50,27 +53,45 @@ public class AppDbContext : DbContext
             .HasForeignKey(x => x.OwnerUserId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        modelBuilder.Entity<FileGrant>()
-            .HasOne(x => x.File)
-            .WithMany(x => x.Grants)
-            .HasForeignKey(x => x.FileId)
-            .OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<Collection>(entity =>
+        {
+            entity.Property(x => x.Name).HasMaxLength(Collection.MaxNameLength);
+            entity.HasIndex(x => x.CreatedByUserId);
+            entity.HasOne(x => x.CreatedBy).WithMany()
+                .HasForeignKey(x => x.CreatedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
 
-        modelBuilder.Entity<FileGrant>()
-            .HasOne(x => x.GrantedUser)
-            .WithMany(x => x.GrantedFiles)
-            .HasForeignKey(x => x.GrantedUserId)
-            .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<CollectionFile>(entity =>
+        {
+            entity.HasKey(x => new { x.CollectionId, x.FileId });
+            entity.HasIndex(x => x.FileId);
+            entity.HasOne(x => x.Collection).WithMany(x => x.Files)
+                .HasForeignKey(x => x.CollectionId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.File).WithMany(x => x.Collections)
+                .HasForeignKey(x => x.FileId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<User>().WithMany()
+                .HasForeignKey(x => x.AddedByUserId).OnDelete(DeleteBehavior.Restrict);
+        });
 
-        modelBuilder.Entity<FileGrant>()
-            .HasOne(x => x.GrantedByUser)
-            .WithMany(x => x.IssuedFileGrants)
-            .HasForeignKey(x => x.GrantedByUserId)
-            .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<CollectionPermission>(entity =>
+        {
+            entity.HasKey(x => new { x.CollectionId, x.UserId });
+            entity.HasIndex(x => x.UserId);
+            entity.HasOne(x => x.Collection).WithMany(x => x.Permissions)
+                .HasForeignKey(x => x.CollectionId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.User).WithMany()
+                .HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
 
-        modelBuilder.Entity<FileGrant>()
-            .HasIndex(x => new { x.FileId, x.GrantedUserId })
-            .IsUnique();
+        modelBuilder.Entity<UploadSlotCollection>(entity =>
+        {
+            entity.HasKey(x => new { x.UploadSlotOwnerId, x.CollectionId });
+            entity.HasOne<UploadSlotOwner>().WithMany()
+                .HasForeignKey(x => x.UploadSlotOwnerId).OnDelete(DeleteBehavior.Cascade);
+            // A deleted collection silently drops out of the upload slots that targeted it.
+            entity.HasOne(x => x.Collection).WithMany()
+                .HasForeignKey(x => x.CollectionId).OnDelete(DeleteBehavior.Cascade);
+        });
 
         // SharepointLink configuration
         modelBuilder.Entity<SharepointLink>(entity =>
