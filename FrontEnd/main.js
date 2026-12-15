@@ -438,12 +438,13 @@ async function loadFiles(page) {
     list.innerHTML = "";
     renderPager(page, null);
 
-    const url = `${API_URL}/Storage/${page}` + (activeCollectionId === null ? "" : `?collectionId=${activeCollectionId}`);
+    // Without a collection open, the main page lists Unsorted: the user's files in no collection they can open.
+    const url = `${API_URL}/Storage/${page}` + (activeCollectionId === null ? "?unsorted=true" : `?collectionId=${activeCollectionId}`);
     const response = await fetch(url, { method: "GET", headers: authHeaders() });
 
     let data;
     if (response.status === 404 && activeCollectionId !== null) {
-        // The collection was deleted or access to it was revoked: fall back to all files.
+        // The collection was deleted or access to it was revoked: fall back to Unsorted.
         activeCollectionId = null;
         currentPage = 1;
         renderCollections();
@@ -470,8 +471,8 @@ async function loadFiles(page) {
     if (empty) {
         const canUpload = activeCollectionId === null || activeCollection()?.canAdd === true;
         empty.textContent = page > 1 ? "No more files."
-            : activeCollectionId === null ? "No files here yet. Drop one above to upload it."
-            : canUpload ? "This collection is empty. Drop a file above, or add one from All files."
+            : activeCollectionId === null ? "No unsorted files. Drop one above to upload it."
+            : canUpload ? "This collection is empty. Drop a file above, or drag one here from Unsorted."
             : "This collection is empty.";
         setViewVisible(empty, data.length === 0);
     }
@@ -531,53 +532,144 @@ async function loadFiles(page) {
             fileInfo.appendChild(chips);
         }
 
+        files.set(f.Id, f);
         const fileControls = document.createElement("div");
         fileControls.className = "file-controls";
-
-        const downloadButton = document.createElement("button");
-        downloadButton.textContent = "Download";
-        downloadButton.className = "ghost";
-        files.set(f.Id, f);
-        downloadButton.addEventListener("click", () => downloadFile(f.Id));
-
-        const shareButton = document.createElement("button");
-        shareButton.textContent = "Share";
-        shareButton.className = "ghost share-btn";
-        shareButton.addEventListener("click", () => openShareModal(f.Id, f.FileName));
-
-        const collectionsButton = document.createElement("button");
-        collectionsButton.textContent = "Collections";
-        collectionsButton.className = "ghost";
-        collectionsButton.addEventListener("click", () => openFileCollections(f.Id));
-
-        fileControls.appendChild(downloadButton);
-        fileControls.appendChild(shareButton);
-        fileControls.appendChild(collectionsButton);
-
-        // Inside a collection, files can be taken out of it (the file itself stays).
-        const here = memberships.find(c => c.Id === activeCollectionId);
-        if (here && here.CanUnlink) {
-            const unlinkButton = document.createElement("button");
-            unlinkButton.textContent = "Remove";
-            unlinkButton.className = "ghost";
-            unlinkButton.title = "Take the file out of this collection; it is not deleted";
-            unlinkButton.addEventListener("click", () => unlinkFile(activeCollectionId, f.Id));
-            fileControls.appendChild(unlinkButton);
-        }
-
-        // Deleting needs the uploader or a remove right on one of the file's collections.
-        if (f.CanDelete === true) {
-            const deleteButton = document.createElement("button");
-            deleteButton.textContent = "Delete";
-            deleteButton.className = "danger";
-            deleteButton.addEventListener("click", () => deleteFile(f.Id));
-            fileControls.appendChild(deleteButton);
-        }
+        attachActionMenu(li, fileControls, `Actions for ${f.FileName}`, () => fileActions(f));
+        makeFileDraggable(li, f);
 
         li.appendChild(fileInfo);
         li.appendChild(fileControls);
         list.appendChild(li);
     });
+}
+
+function fileActions(f) {
+    const items = [
+        { label: "Download", run: () => downloadFile(f.Id) },
+        { label: "Share", run: () => openShareModal(f.Id, f.FileName) },
+        { label: "Collections", run: () => openFileCollections(f.Id) }
+    ];
+    // Inside a collection, files can be taken out of it (the file itself stays).
+    const memberships = Array.isArray(f.Collections) ? f.Collections : [];
+    const here = memberships.find(c => c.Id === activeCollectionId);
+    if (here && here.CanUnlink) {
+        items.push({ label: "Remove from collection", title: "Take the file out of this collection; it is not deleted",
+            run: () => unlinkFile(activeCollectionId, f.Id) });
+    }
+    // Deleting needs the uploader or a remove right on one of the file's collections.
+    if (f.CanDelete === true) items.push({ label: "Delete", danger: true, run: () => deleteFile(f.Id) });
+    return items;
+}
+
+// ─── Action menus ─────────────────────────────────────────────────────────────
+// One floating menu serves every file row and collection. It opens from a ⋯ button or a right click,
+// and closes on a choice, a click elsewhere, Escape, scrolling or resizing.
+
+const DOTS_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6" /><circle cx="8" cy="8" r="1.6" /><circle cx="13" cy="8" r="1.6" /></svg>';
+let menuTrigger = null;
+
+function menuIsOpen() {
+    const menu = document.getElementById("actionMenu");
+    return Boolean(menu) && !menu.classList.contains("view-hidden");
+}
+
+// Adds a ⋯ button to `container` and a right-click handler to `row`; both open the actions getItems() returns.
+function attachActionMenu(row, container, label, getItems) {
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "icon-btn menu-trigger";
+    trigger.setAttribute("aria-label", label);
+    trigger.setAttribute("aria-haspopup", "menu");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.innerHTML = DOTS_ICON;
+    trigger.addEventListener("click", () => toggleActionMenu(trigger, getItems));
+    container.appendChild(trigger);
+    row.addEventListener("contextmenu", e => {
+        e.preventDefault();
+        openActionMenu(getItems(), trigger, { x: e.clientX, y: e.clientY });
+    });
+    return trigger;
+}
+
+function toggleActionMenu(trigger, getItems) {
+    if (menuIsOpen() && menuTrigger === trigger) closeActionMenu(true);
+    else openActionMenu(getItems(), trigger);
+}
+
+// Opens the menu under `trigger`, or at `point` (a right click).
+function openActionMenu(items, trigger, point) {
+    const menu = document.getElementById("actionMenu");
+    if (!menu || items.length === 0) return;
+    closeActionMenu(false);
+    menu.innerHTML = "";
+    items.forEach(item => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "menu-item";
+        button.setAttribute("role", "menuitem");
+        if (item.danger) button.dataset.tone = "danger";
+        if (item.title) button.title = item.title;
+        button.textContent = item.label;
+        button.addEventListener("click", () => { closeActionMenu(false); item.run(); });
+        menu.appendChild(button);
+    });
+    menuTrigger = trigger || null;
+    menuTrigger?.setAttribute("aria-expanded", "true");
+    setViewVisible(menu, true);
+
+    // Keep the whole menu on screen: flip above or to the left when there is no room.
+    const width = menu.offsetWidth || 0, height = menu.offsetHeight || 0, gap = 6, margin = 8;
+    let x, y;
+    if (point) {
+        x = point.x; y = point.y;
+    } else {
+        const rect = trigger.getBoundingClientRect();
+        x = rect.right - width;
+        y = rect.bottom + gap;
+        if (y + height > window.innerHeight - margin) y = rect.top - height - gap;
+    }
+    if (x + width > window.innerWidth - margin) x = window.innerWidth - margin - width;
+    if (y + height > window.innerHeight - margin) y = window.innerHeight - margin - height;
+    menu.style.left = `${Math.max(margin, x)}px`;
+    menu.style.top = `${Math.max(margin, y)}px`;
+    menu.querySelector(".menu-item")?.focus();
+}
+
+function closeActionMenu(restoreFocus) {
+    const menu = document.getElementById("actionMenu");
+    if (!menu || !menuIsOpen()) return;
+    setViewVisible(menu, false);
+    menuTrigger?.setAttribute("aria-expanded", "false");
+    if (restoreFocus) menuTrigger?.focus();
+    menuTrigger = null;
+}
+
+function setupActionMenuEvents() {
+    const menu = document.getElementById("actionMenu");
+    document.addEventListener("click", e => {
+        if (!menuIsOpen() || menu.contains(e.target) || (menuTrigger && menuTrigger.contains(e.target))) return;
+        closeActionMenu(false);
+    });
+    // A right click that opened a menu was already handled; any other closes the open one.
+    document.addEventListener("contextmenu", e => { if (!e.defaultPrevented) closeActionMenu(false); });
+    document.addEventListener("keydown", e => {
+        if (!menuIsOpen()) return;
+        if (e.key === "Escape" || e.key === "Tab") {
+            if (e.key === "Escape") e.preventDefault();
+            closeActionMenu(e.key === "Escape");
+            return;
+        }
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
+        e.preventDefault();
+        const items = Array.from(menu.querySelectorAll(".menu-item"));
+        const current = items.indexOf(document.activeElement);
+        const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+            : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[next]?.focus();
+    });
+    window.addEventListener("resize", () => closeActionMenu(false));
+    window.addEventListener("scroll", () => closeActionMenu(false), true);
 }
 
 // The warning shown before deleting a file that other people can reach; empty when nobody else is affected.
@@ -672,12 +764,65 @@ async function sendJson(method, path, body) {
     return response;
 }
 
+// ─── New files in a collection ────────────────────────────────────────────────
+// This browser remembers how many files each collection had when the user last saw it (per user, in
+// localStorage). A collection that has more now gets a dot, until it is opened. A collection seen for the first
+// time is taken as seen; one that shrank is remembered smaller, so files added after that still count.
+
+function seenKey() { return `bitnest.seen.${authState.userId}`; }
+
+function readSeenCounts() {
+    try {
+        const value = JSON.parse(window.localStorage.getItem(seenKey()) || "{}");
+        return value && typeof value === "object" ? value : {};
+    } catch { return {}; }
+}
+
+function writeSeenCounts(seen) {
+    try { window.localStorage.setItem(seenKey(), JSON.stringify(seen)); } catch { /* storage full or disabled */ }
+}
+
+// Brings the remembered counts up to date with the collection list just loaded.
+function updateSeenCounts() {
+    const previous = readSeenCounts();
+    const seen = {};
+    collections.forEach(c => {
+        if (typeof c.fileCount !== "number") return;
+        const known = previous[c.id];
+        seen[c.id] = typeof known !== "number" || c.id === activeCollectionId || c.fileCount < known ? c.fileCount : known;
+    });
+    writeSeenCounts(seen);
+}
+
+function markCollectionSeen(collectionId) {
+    const collection = collections.find(c => c.id === collectionId);
+    if (!collection || typeof collection.fileCount !== "number") return;
+    const seen = readSeenCounts();
+    seen[collectionId] = collection.fileCount;
+    writeSeenCounts(seen);
+}
+
+// The user's own additions are not news to them.
+function countOwnAddition(collectionId) {
+    const seen = readSeenCounts();
+    if (typeof seen[collectionId] === "number") {
+        seen[collectionId] += 1;
+        writeSeenCounts(seen);
+    }
+}
+
+function hasNewFiles(collection) {
+    const known = readSeenCounts()[collection.id];
+    return typeof collection.fileCount === "number" && typeof known === "number" && collection.fileCount > known;
+}
+
 async function loadCollections() {
     const response = await fetch(`${API_URL}/api/collections`, { method: "GET", headers: authHeaders() });
     if (!response.ok) return;
     const data = await readJsonSafe(response);
     if (!Array.isArray(data)) return;
     collections = data;
+    updateSeenCounts();
     if (activeCollectionId !== null && !activeCollection()) {
         // Deleted, or access revoked, since it was opened.
         activeCollectionId = null;
@@ -695,16 +840,42 @@ function describeRights(c) {
     return `Created by ${c.createdBy}. You can ${rights.join(", ")}.`;
 }
 
+// Only the creator manages a collection; for anyone else there is nothing to put in its menu.
+function collectionActions(c) {
+    if (!c || !c.isCreator) return [];
+    return [
+        { label: "Members", run: () => openMembers(c) },
+        { label: "Rename", run: () => openCollectionNameModal(c) },
+        { label: "Delete collection", danger: true, run: () => deleteCollection(c) }
+    ];
+}
+
 function renderCollections() {
     const bar = document.getElementById("collectionBar");
     if (bar) {
         bar.innerHTML = "";
-        const chip = (label, id, count) => {
+        const item = (label, id, count, collection) => {
+            const li = document.createElement("li");
+            li.className = "collection-item";
             const button = document.createElement("button");
             button.type = "button";
             button.className = "collection-tab";
             button.setAttribute("aria-pressed", String(activeCollectionId === id));
-            button.textContent = label;
+            const name = document.createElement("span");
+            name.className = "collection-name";
+            name.textContent = label;
+            name.title = label;
+            button.appendChild(name);
+            if (collection && hasNewFiles(collection)) {
+                const dot = document.createElement("span");
+                dot.className = "new-dot";
+                dot.title = "New files since you last opened it";
+                const text = document.createElement("span");
+                text.className = "sr-only";
+                text.textContent = "New files";
+                dot.appendChild(text);
+                button.appendChild(dot);
+            }
             if (typeof count === "number") {
                 const badge = document.createElement("span");
                 badge.className = "collection-count";
@@ -712,20 +883,29 @@ function renderCollections() {
                 button.appendChild(badge);
             }
             button.addEventListener("click", () => selectCollection(id));
-            bar.appendChild(button);
+            li.appendChild(button);
+            if (collectionActions(collection).length > 0)
+                attachActionMenu(li, li, `Actions for ${label}`, () => collectionActions(collection));
+            if (collection) makeCollectionDropTarget(li, collection);
+            bar.appendChild(li);
         };
-        chip("All files", null);
+        item("Unsorted", null);
         // Collections the user may only add to or remove from cannot be opened; they appear in the file dialog.
-        collections.filter(c => c.canViewDownload).forEach(c => chip(c.name, c.id, c.fileCount));
+        collections.filter(c => c.canViewDownload).forEach(c => item(c.name, c.id, c.fileCount, c));
     }
 
     const active = activeCollection();
+    if (dragState) markDropTargets();
     setViewVisible(document.getElementById("collectionHeader"), active !== null);
     if (active) {
         document.getElementById("collectionTitle").textContent = active.name;
         document.getElementById("collectionMeta").textContent = describeRights(active);
-        ["membersButton", "renameCollectionButton", "deleteCollectionButton"]
-            .forEach(id => setViewVisible(document.getElementById(id), active.isCreator));
+        setViewVisible(document.getElementById("collectionMenuButton"), active.isCreator);
+        // Public links: a download link shares what the user can see; an upload link needs the add right.
+        const downloadLink = document.getElementById("collectionDownloadLinkButton");
+        downloadLink.disabled = active.fileCount === 0;
+        downloadLink.title = active.fileCount === 0 ? "The collection is empty: there is nothing to share" : "Public download link";
+        setViewVisible(document.getElementById("collectionUploadLinkButton"), active.canAdd);
     }
     // Uploading into a collection needs the add right on it.
     setViewVisible(dropZone, active === null || active.canAdd);
@@ -736,6 +916,7 @@ async function selectCollection(collectionId) {
     if (!(await ensureAuthenticatedForAction())) return;
     activeCollectionId = collectionId;
     currentPage = 1;
+    if (collectionId !== null) markCollectionSeen(collectionId);
     renderCollections();
     loadCurrentPage();
 }
@@ -783,8 +964,7 @@ async function saveCollectionName() {
     loadCollections();
 }
 
-async function deleteActiveCollection() {
-    const active = activeCollection();
+async function deleteCollection(active) {
     if (!active) return;
     const count = active.fileCount || 0;
     const message = count > 0
@@ -803,8 +983,10 @@ async function deleteActiveCollection() {
         return;
     }
     if (!response.ok) { alert(normalizeErrorMessage(await readJsonSafe(response), "The collection could not be deleted.")); return; }
-    activeCollectionId = null;
-    currentPage = 1;
+    if (activeCollectionId === active.id) {
+        activeCollectionId = null;
+        currentPage = 1;
+    }
     reloadAll();
 }
 
@@ -875,24 +1057,130 @@ function openFileCollections(fileId) {
 async function addFileToSelectedCollection() {
     const collectionId = parseInt(document.getElementById("addToCollectionSelect").value, 10);
     if (!fileCollectionsTarget || isNaN(collectionId)) return;
-    const response = await sendJson("POST", `/api/collections/${collectionId}/files`, { fileIds: [fileCollectionsTarget] });
-    if (!response) return;
+    const added = await addFileToCollection(collectionId, fileCollectionsTarget,
+        message => setModalError("fileCollectionsError", message));
+    if (added) document.getElementById("fileCollectionsModal").style.display = "none";
+}
+
+// Links a file into a collection; reports a failure through onError. Returns whether it worked.
+async function addFileToCollection(collectionId, fileId, onError) {
+    const response = await sendJson("POST", `/api/collections/${collectionId}/files`, { fileIds: [fileId] });
+    if (!response) return false;
     if (!response.ok) {
-        setModalError("fileCollectionsError", normalizeErrorMessage(await readJsonSafe(response), "The file could not be added."));
-        return;
+        onError(normalizeErrorMessage(await readJsonSafe(response), "The file could not be added."));
+        return false;
     }
-    document.getElementById("fileCollectionsModal").style.display = "none";
+    countOwnAddition(collectionId);
     loadCurrentPage();
     loadCollections();
+    return true;
+}
+
+// ─── Dragging files between collections ───────────────────────────────────────
+// A file row can be dropped on a collection in the sidebar to add it there. While a collection is open,
+// the upload field becomes a "Remove from collection" target. Browsers hide dragged data until the drop,
+// so the file being dragged is kept here; null when no file row is being dragged.
+
+const FILE_DRAG_TYPE = "application/x-bitnest-file";
+let dragState = null;
+
+// Whether the file can be added to this collection: an add right, and not already in it.
+function canDropInto(collection, file) {
+    const memberships = Array.isArray(file.Collections) ? file.Collections : [];
+    return collection.canAdd === true && !memberships.some(m => m.Id === collection.id);
+}
+
+// Whether the file can be taken out of the open collection.
+function canRemoveFromActive(file) {
+    if (activeCollectionId === null) return false;
+    const memberships = Array.isArray(file.Collections) ? file.Collections : [];
+    return memberships.some(m => m.Id === activeCollectionId && m.CanUnlink);
+}
+
+function makeFileDraggable(li, file) {
+    li.setAttribute("draggable", "true");
+    li.addEventListener("dragstart", e => {
+        closeActionMenu(false);
+        dragState = { file };
+        if (e.dataTransfer) {
+            // Both drops must be allowed here: a drop whose dropEffect is not allowed never fires.
+            e.dataTransfer.effectAllowed = "linkMove";
+            e.dataTransfer.setData(FILE_DRAG_TYPE, String(file.Id));
+            e.dataTransfer.setData("text/plain", file.FileName);
+        }
+        // Chrome cancels a drag when the page moves under it during dragstart, as revealing a hidden
+        // upload field would; mark the targets just after.
+        setTimeout(() => {
+            if (dragState?.file !== file) return;
+            li.classList.add("dragging");
+            markDropTargets();
+        }, 0);
+    });
+    li.addEventListener("dragend", () => {
+        li.classList.remove("dragging");
+        endFileDrag();
+    });
+}
+
+// Shows where the dragged file can go: collections that would take it, and the remove field.
+function markDropTargets() {
+    const file = dragState?.file;
+    document.querySelectorAll(".collection-item").forEach(li => {
+        const collection = collections.find(c => String(c.id) === li.dataset.collectionId);
+        li.classList.toggle("drop-target", Boolean(file && collection && canDropInto(collection, file)));
+    });
+    const removing = Boolean(file) && canRemoveFromActive(file);
+    if (dropZone) {
+        dropZone.classList.toggle("remove-mode", removing);
+        // A collection without the add right hides the upload field; it still takes a file out.
+        if (removing) setViewVisible(dropZone, true);
+    }
+}
+
+function endFileDrag() {
+    if (!dragState) return;
+    dragState = null;
+    document.querySelectorAll(".collection-item").forEach(li => li.classList.remove("drop-target", "drag-over"));
+    if (dropZone) {
+        dropZone.classList.remove("remove-mode", "drag-over");
+        const active = activeCollection();
+        setViewVisible(dropZone, active === null || active.canAdd);
+    }
+}
+
+function makeCollectionDropTarget(li, collection) {
+    li.dataset.collectionId = String(collection.id);
+    const accepts = () => dragState !== null && canDropInto(collection, dragState.file);
+    li.addEventListener("dragover", e => {
+        if (!accepts()) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "link";
+        li.classList.add("drag-over");
+    });
+    li.addEventListener("dragleave", e => {
+        if (!li.contains(e.relatedTarget)) li.classList.remove("drag-over");
+    });
+    li.addEventListener("drop", e => {
+        if (!accepts()) return;
+        e.preventDefault();
+        const file = dragState.file;
+        endFileDrag();
+        addFileToCollection(collection.id, file.Id,
+            message => alert(`"${file.FileName}" could not be added to "${collection.name}". ${message}`));
+    });
 }
 
 // ─── Members ──────────────────────────────────────────────────────────────────
 
 const RIGHTS = [["canViewDownload", "View & download"], ["canAdd", "Add"], ["canRemove", "Remove"]];
 
-async function openMembers() {
-    const active = activeCollection();
-    if (!active || !active.isCreator) return;
+// The collection whose members dialog is open.
+let membersTarget = null;
+
+async function openMembers(collection) {
+    if (!collection || !collection.isCreator) return;
+    membersTarget = collection;
+    const active = collection;
     document.getElementById("membersTitle").textContent = `Members of ${active.name}`;
     document.getElementById("memberUsernameInput").value = "";
     setModalError("membersError", "");
@@ -901,7 +1189,7 @@ async function openMembers() {
 }
 
 async function loadMembers() {
-    const active = activeCollection();
+    const active = membersTarget;
     if (!active) return;
     const list = document.getElementById("membersList");
     const response = await sendJson("GET", `/api/collections/${active.id}/members`);
@@ -957,7 +1245,7 @@ function saveMember(username, row) {
 }
 
 async function putMember(username, canViewDownload, canAdd, canRemove) {
-    const active = activeCollection();
+    const active = membersTarget;
     if (!active) return;
     setModalError("membersError", "");
     const response = await sendJson("PUT", `/api/collections/${active.id}/members/${encodeURIComponent(username)}`,
@@ -986,9 +1274,16 @@ async function addMember() {
 function setupCollectionEvents() {
     const on = (id, handler) => document.getElementById(id)?.addEventListener("click", handler);
     on("newCollectionButton", () => openCollectionNameModal(null));
-    on("renameCollectionButton", () => openCollectionNameModal(activeCollection()));
-    on("deleteCollectionButton", deleteActiveCollection);
-    on("membersButton", openMembers);
+    on("collectionMenuButton", () => {
+        const trigger = document.getElementById("collectionMenuButton");
+        toggleActionMenu(trigger, () => collectionActions(activeCollection()));
+    });
+    document.getElementById("collectionHeader")?.addEventListener("contextmenu", e => {
+        const items = collectionActions(activeCollection());
+        if (items.length === 0) return;
+        e.preventDefault();
+        openActionMenu(items, document.getElementById("collectionMenuButton"), { x: e.clientX, y: e.clientY });
+    });
     on("saveCollectionNameBtn", saveCollectionName);
     on("cancelCollectionNameBtn", () => { document.getElementById("collectionNameModal").style.display = "none"; });
     on("addToCollectionBtn", addFileToSelectedCollection);
@@ -1084,11 +1379,25 @@ function onFileSelected() { setTimeout(uploadFile, 0); }
 function setupDropZone() {
     if (!dropZone) return;
 
-    dropZone.addEventListener("dragover", e => { e.preventDefault(); e.stopPropagation(); dropZone.classList.add("drag-over"); });
+    dropZone.addEventListener("dragover", e => {
+        // A file row from the list is not an upload: it is only accepted to take it out of the open collection.
+        if (dragState && !dropZone.classList.contains("remove-mode")) return;
+        e.preventDefault(); e.stopPropagation();
+        if (dragState && e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        dropZone.classList.add("drag-over");
+    });
     dropZone.addEventListener("dragleave", e => { e.preventDefault(); e.stopPropagation(); if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove("drag-over"); });
     dropZone.addEventListener("drop", e => {
         e.preventDefault(); e.stopPropagation();
         dropZone.classList.remove("drag-over");
+        if (dragState) {
+            const file = dragState.file;
+            const removing = dropZone.classList.contains("remove-mode");
+            const collectionId = activeCollectionId;
+            endFileDrag();
+            if (removing) unlinkFile(collectionId, file.Id);
+            return;
+        }
         const droppedFile = e.dataTransfer && e.dataTransfer.files[0];
         if (!droppedFile || !fileInput) return;
         const transfer = new DataTransfer();
@@ -1100,7 +1409,8 @@ function setupDropZone() {
 
 // ─── Share modal ──────────────────────────────────────────────────────────────
 
-let currentShareFileId = null;
+// What the share dialog publishes: { fileId } for one file, or { collectionId } for a collection's files.
+let shareTarget = null;
 
 // <input type="datetime-local"> holds local wall-clock time and is read back with new Date(value), which
 // parses it as local time; toISOString() would write UTC and shift the expiry by the timezone offset.
@@ -1110,20 +1420,73 @@ function toLocalInputValue(date) {
 }
 
 function openShareModal(fileId, fileName) {
-    currentShareFileId = fileId;
-    document.getElementById("shareFileName").textContent = fileName;
+    openShareDialog({ fileId }, "Share a download link", fileName, "");
+}
+
+// A public download link for the files in a collection as they are now.
+function openCollectionShareModal(collection) {
+    const count = collection.fileCount || 0;
+    openShareDialog({ collectionId: collection.id }, "Public download link", collection.name,
+        `Anyone with the link can download the ${count} file${count === 1 ? "" : "s"} in this collection now. ` +
+        "Files added later are not included; files deleted later disappear from the link.");
+}
+
+function openShareDialog(target, title, name, note) {
+    shareTarget = target;
+    document.getElementById("shareModalTitle").textContent = title;
+    document.getElementById("shareFileName").textContent = name;
+    const noteElement = document.getElementById("shareNote");
+    noteElement.textContent = note;
+    setViewVisible(noteElement, Boolean(note));
     document.getElementById("shareLinkModal").style.display = "flex";
     document.getElementById("generatedLinkContainer").style.display = "none";
     setShareError("");
+    resetExpiryPicker("shareExpiryPresets", "customExpiryInput");
+}
 
-    // Set min to now (rounded up to the minute) so browser blocks past dates natively
+// Sets an expiry field to its default, 24 hours ahead, and stops the browser offering past dates.
+function resetExpiryPicker(presetsId, inputId) {
     const now = new Date();
     now.setSeconds(0, 0);
-    document.getElementById("customExpiryInput").min = toLocalInputValue(now);
-
+    const input = document.getElementById(inputId);
+    input.min = toLocalInputValue(now);
     const defaultExpiry = new Date();
     defaultExpiry.setHours(defaultExpiry.getHours() + 24);
-    document.getElementById("customExpiryInput").value = toLocalInputValue(defaultExpiry);
+    input.value = toLocalInputValue(defaultExpiry);
+    document.getElementById(presetsId).querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
+}
+
+function setupExpiryPresets(presetsId, inputId) {
+    const presets = document.getElementById(presetsId).querySelectorAll(".preset-btn");
+    presets.forEach(btn => {
+        btn.addEventListener("click", () => {
+            const expiry = new Date();
+            if (btn.dataset.hours) expiry.setHours(expiry.getHours() + parseInt(btn.dataset.hours));
+            else if (btn.dataset.days) expiry.setDate(expiry.getDate() + parseInt(btn.dataset.days));
+            document.getElementById(inputId).value = toLocalInputValue(expiry);
+            presets.forEach(other => other.setAttribute("aria-pressed", String(other === btn)));
+        });
+    });
+}
+
+// Reads an expiry field; reports a problem through setError and returns null.
+function readExpiry(inputId, setError) {
+    const value = document.getElementById(inputId).value;
+    if (!value) { setError("Please select an expiry date."); return null; }
+    const expiresAt = new Date(value);
+    if (expiresAt <= new Date()) { setError("Expiry date must be in the future."); return null; }
+    return expiresAt;
+}
+
+function setupCopyButton(buttonId, inputId) {
+    document.getElementById(buttonId).addEventListener("click", () => {
+        const input = document.getElementById(inputId);
+        input.select();
+        navigator.clipboard.writeText(input.value);
+        const btn = document.getElementById(buttonId);
+        btn.textContent = "Copied!";
+        setTimeout(() => btn.textContent = "Copy", 2000);
+    });
 }
 
 function setShareError(message) {
@@ -1133,30 +1496,87 @@ function setShareError(message) {
     el.classList.toggle("hidden", !message);
 }
 
-function setupShareModalEvents() {
-    document.querySelectorAll(".preset-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-            const expiry = new Date();
-            if (btn.dataset.hours) expiry.setHours(expiry.getHours() + parseInt(btn.dataset.hours));
-            else if (btn.dataset.days) expiry.setDate(expiry.getDate() + parseInt(btn.dataset.days));
-            document.getElementById("customExpiryInput").value = toLocalInputValue(expiry);
-            document.querySelectorAll(".preset-btn").forEach(other => other.setAttribute("aria-pressed", String(other === btn)));
-        });
+// ─── Public upload link into a collection ─────────────────────────────────────
+
+let uploadLinkCollectionId = null;
+let uploadLinkCount = null;
+
+function setUploadLinkError(message) { setModalError("uploadLinkError", message); }
+
+function openUploadLinkModal(collection) {
+    uploadLinkCollectionId = collection.id;
+    uploadLinkCount = null;
+    document.getElementById("uploadLinkCollectionName").textContent = collection.name;
+    document.getElementById("uploadLinkCountInput").value = "";
+    document.getElementById("uploadLinkDescription").value = "";
+    document.getElementById("uploadLinkCountPresets").querySelectorAll(".preset-btn").forEach(b => b.setAttribute("aria-pressed", "false"));
+    document.getElementById("uploadLinkResult").style.display = "none";
+    setUploadLinkError("");
+    resetExpiryPicker("uploadLinkExpiryPresets", "uploadLinkExpiryInput");
+    document.getElementById("uploadLinkModal").style.display = "flex";
+}
+
+async function createUploadLink() {
+    setUploadLinkError("");
+    const expiresAt = readExpiry("uploadLinkExpiryInput", setUploadLinkError);
+    if (!expiresAt) return;
+    const maxFileCount = uploadLinkCount ?? parseInt(document.getElementById("uploadLinkCountInput").value, 10);
+    if (!(maxFileCount >= 1)) { setUploadLinkError("Choose how many files guests may upload."); return; }
+    const description = document.getElementById("uploadLinkDescription").value.trim() || null;
+    const response = await sendJson("POST", "/api/sharepoint/slots",
+        { expiresAt: expiresAt.toISOString(), description, maxFileCount, collectionIds: [uploadLinkCollectionId] });
+    if (!response) { document.getElementById("uploadLinkModal").style.display = "none"; return; }
+    if (!response.ok) {
+        setUploadLinkError(normalizeErrorMessage(await readJsonSafe(response), "The link could not be created."));
+        return;
+    }
+    const result = await readJsonSafe(response);
+    document.getElementById("uploadLinkUrl").value = result?.url || "";
+    document.getElementById("uploadLinkResult").style.display = "block";
+}
+
+function setupUploadLinkEvents() {
+    setupExpiryPresets("uploadLinkExpiryPresets", "uploadLinkExpiryInput");
+    const counts = document.getElementById("uploadLinkCountPresets").querySelectorAll(".preset-btn");
+    counts.forEach(btn => btn.addEventListener("click", () => {
+        uploadLinkCount = parseInt(btn.dataset.count, 10);
+        document.getElementById("uploadLinkCountInput").value = btn.dataset.count;
+        counts.forEach(other => other.setAttribute("aria-pressed", String(other === btn)));
+    }));
+    document.getElementById("uploadLinkCountInput").addEventListener("input", () => {
+        uploadLinkCount = null;
+        counts.forEach(other => other.setAttribute("aria-pressed", "false"));
     });
+    document.getElementById("createUploadLinkBtn").addEventListener("click", createUploadLink);
+    setupCopyButton("copyUploadLinkBtn", "uploadLinkUrl");
+    const modal = document.getElementById("uploadLinkModal");
+    document.getElementById("closeUploadLinkBtn").addEventListener("click", () => { modal.style.display = "none"; });
+    modal.addEventListener("click", e => { if (e.target === modal) modal.style.display = "none"; });
+
+    document.getElementById("collectionDownloadLinkButton").addEventListener("click", () => {
+        const active = activeCollection();
+        if (active) openCollectionShareModal(active);
+    });
+    document.getElementById("collectionUploadLinkButton").addEventListener("click", () => {
+        const active = activeCollection();
+        if (active && active.canAdd) openUploadLinkModal(active);
+    });
+}
+
+function setupShareModalEvents() {
+    setupExpiryPresets("shareExpiryPresets", "customExpiryInput");
 
     document.getElementById("createLinkBtn").addEventListener("click", async () => {
         setShareError("");
-        const expiryValue = document.getElementById("customExpiryInput").value;
-        if (!expiryValue) { setShareError("Please select an expiry date."); return; }
+        const expiresAt = readExpiry("customExpiryInput", setShareError);
+        if (!expiresAt) return;
 
-        const expiresAt = new Date(expiryValue);
-        if (expiresAt <= new Date()) { setShareError("Expiry date must be in the future."); return; }
-
+        const forCollection = shareTarget && shareTarget.collectionId !== undefined;
         try {
-            const response = await fetch(`${API_URL}/api/sharepoint/links`, {
+            const response = await fetch(`${API_URL}/api/sharepoint/${forCollection ? "collection-links" : "links"}`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", ...Object.fromEntries(authHeaders()) },
-                body: JSON.stringify({ fileId: currentShareFileId, expiresAt: expiresAt.toISOString() })
+                body: JSON.stringify({ ...shareTarget, expiresAt: expiresAt.toISOString() })
             });
 
             if (response.status === 401) {
@@ -1181,14 +1601,7 @@ function setupShareModalEvents() {
         }
     });
 
-    document.getElementById("copyGeneratedLinkBtn").addEventListener("click", () => {
-        const input = document.getElementById("generatedLinkUrl");
-        input.select();
-        navigator.clipboard.writeText(input.value);
-        const btn = document.getElementById("copyGeneratedLinkBtn");
-        btn.textContent = "Copied!";
-        setTimeout(() => btn.textContent = "Copy", 2000);
-    });
+    setupCopyButton("copyGeneratedLinkBtn", "generatedLinkUrl");
 
     document.getElementById("cancelShareBtn").addEventListener("click", () => {
         document.getElementById("shareLinkModal").style.display = "none";
@@ -1224,7 +1637,9 @@ async function initializeApplication() {
     setupAuthEvents();
     setupFileEvents();
     setupShareModalEvents();
+    setupUploadLinkEvents();
     setupCollectionEvents();
+    setupActionMenuEvents();
     await bootstrapAuthGate();
     if (authContainer && authContainer.classList.contains("view-hidden")) {
         loadFiles(currentPage);

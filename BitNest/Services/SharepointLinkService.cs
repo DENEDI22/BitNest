@@ -56,6 +56,28 @@ public sealed class SharepointLinkService(AppDbContext context, StorageService s
         return result;
     }
 
+    /// <summary>
+    /// A download link for the files the collection holds now: later changes to the collection do not reach it
+    /// (docs/collections.md §8). Null when the collection has no files. The caller checked the view right.
+    /// </summary>
+    public async Task<LinkResponse?> CreateCollectionLinkAsync(int collectionId, string collectionName, int userId, DateTime expiresAt)
+    {
+        var files = await context.Files.Where(AccessRules.IsLive)
+            .Where(x => x.Collections.Any(cf => cf.CollectionId == collectionId))
+            .OrderBy(x => x.Id)
+            .Select(x => new PublishedFile(x.Id, x.Name, x.ContentHash, x.Size))
+            .ToListAsync();
+        if (files.Count == 0) return null;
+        foreach (var hash in files.Select(x => x.ContentHash).Distinct())
+        {
+            var fileId = files.First(x => x.ContentHash == hash).FileId;
+            await using var stream = await storage.GetDownloadStreamAsync(fileId);
+            await client.PublishObjectAsync(hash, stream);
+        }
+        return await client.PostAsync<LinkResponse>("internal/collection-links",
+            new PublishCollectionRequest(userId, collectionName, files, expiresAt));
+    }
+
     /// <param name="collectionIds">Collections the received files go into; the caller checked the add right.</param>
     public async Task<LinkResponse> CreateUploadSlotAsync(
         int userId, DateTime expiresAt, string? description, int maxFileCount, IReadOnlyCollection<int>? collectionIds = null)

@@ -299,6 +299,54 @@ public class CollectionTests
     }
 
     [Fact]
+    public async Task Unsorted_lists_own_files_in_no_collection_the_user_can_open()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var alice = await host.SignupAsync("alice");
+        var bob = await host.SignupAsync("bob");
+        var loose = await host.UploadFileAsync(alice, "loose.txt");
+        var sorted = await host.UploadFileAsync(alice, "sorted.txt");
+        var inboxed = await host.UploadFileAsync(alice, "inboxed.txt");
+        var shared = await host.UploadFileAsync(bob, "bobs.txt");
+        await host.CreateCollectionAsync(alice, "Mine", sorted);
+        // Bob's inbox: Alice may only add to it, so her file there stays in her Unsorted.
+        var inbox = await host.CreateCollectionAsync(bob, "Inbox");
+        await host.SetMemberAsync(bob, inbox, alice, view: false, add: true);
+        Assert.Equal(HttpStatusCode.NoContent,
+            await StatusAsync(host, alice, HttpMethod.Post, $"/api/collections/{inbox}/files", new { fileIds = new[] { inboxed } }));
+        // Bob's file reaches Alice only through a collection, so it is never unsorted for her.
+        await host.ShareAsync(bob, shared, alice);
+
+        using var client = host.ClientFor(alice);
+        var unsorted = (await client.GetFromJsonAsync<List<FileMetadataDTO>>("/Storage/1?unsorted=true"))!;
+        Assert.Equal(new[] { loose, inboxed }, unsorted.Select(f => f.Id).Order());
+        Assert.Equal(4, (await ListAsync(host, alice)).Count);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/Storage/1?unsorted=true&collectionId=1")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Collection_links_need_the_view_right_and_files_to_share()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var alice = await host.SignupAsync("alice");
+        var bob = await host.SignupAsync("bob");
+        var carol = await host.SignupAsync("carol");
+        var file = await host.UploadFileAsync(alice, "a.txt");
+        var full = await host.CreateCollectionAsync(alice, "Full", file);
+        var empty = await host.CreateCollectionAsync(alice, "Empty");
+        await host.SetMemberAsync(alice, full, bob, view: false, add: true);
+        var expires = DateTime.UtcNow.AddHours(1);
+        var path = "/api/sharepoint/collection-links";
+
+        Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(host, bob, HttpMethod.Post, path, new { collectionId = full, expiresAt = expires }));
+        Assert.Equal(HttpStatusCode.NotFound, await StatusAsync(host, carol, HttpMethod.Post, path, new { collectionId = full, expiresAt = expires }));
+        Assert.Equal(HttpStatusCode.BadRequest, await StatusAsync(host, alice, HttpMethod.Post, path, new { collectionId = empty, expiresAt = expires }));
+        Assert.Equal(HttpStatusCode.BadRequest, await StatusAsync(host, alice, HttpMethod.Post, path,
+            new { collectionId = full, expiresAt = DateTime.UtcNow.AddMinutes(-1) }));
+        Assert.DoesNotContain(host.Sharing.Requests, r => r.Contains("collection-links") || r.StartsWith("PUT internal/objects"));
+    }
+
+    [Fact]
     public async Task Members_are_managed_by_username_and_only_by_the_creator()
     {
         await using var host = await ApiTestHost.StartAsync();

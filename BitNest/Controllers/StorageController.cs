@@ -98,15 +98,18 @@ public class StorageController : ControllerBase
         return File(downloadStream, "application/octet-stream", metadata.Name, enableRangeProcessing: true);
     }
 
-    /// <summary>A page of the files the user can see; with collectionId, only those in that collection.</summary>
+    /// <summary>
+    /// A page of the files the user can see. With collectionId, only those in that collection; with
+    /// unsorted=true, only the user's own files that are in no collection they can open (the main page).
+    /// </summary>
     [HttpGet("{pageNumber}")]
-    public async Task<IActionResult> Files(int pageNumber = 1, [FromQuery] int? collectionId = null)
+    public async Task<IActionResult> Files(int pageNumber = 1, [FromQuery] int? collectionId = null, [FromQuery] bool unsorted = false)
     {
-        if (pageNumber < 1) return BadRequest();
+        if (pageNumber < 1 || (unsorted && collectionId is not null)) return BadRequest();
         var currentUserId = GetCurrentUserId();
         if (collectionId is { } id && await collections.GetAsync(id, currentUserId) is not { CanViewDownload: true })
             return NotFound();
-        return Ok(await storageService.GetFilesAsJsonAsync(pageNumber, currentUserId, collectionId));
+        return Ok(await storageService.GetFilesAsJsonAsync(pageNumber, currentUserId, collectionId, unsorted));
     }
 
     /// <summary>What deleting the file would affect for other people, so the client can warn first.</summary>

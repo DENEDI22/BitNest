@@ -4,6 +4,7 @@ const API_URL = window.location.origin;
 const loadingState = document.getElementById('loadingState');
 const downloadView = document.getElementById('downloadView');
 const expiredView = document.getElementById('expiredView');
+const collectionView = document.getElementById('collectionView');
 const downloadError = document.getElementById('downloadError');
 
 function setVisible(el, visible) {
@@ -27,6 +28,7 @@ const dateTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium',
 function showExpiredView() {
     setVisible(loadingState, false);
     setVisible(downloadView, false);
+    setVisible(collectionView, false);
     setVisible(expiredView, true);
 }
 
@@ -36,6 +38,7 @@ async function loadFileMetadata() {
         if (!response.ok) { showExpiredView(); return; }
 
         const data = await response.json();
+        if (data.linkType === "collection") { showCollection(data); return; }
         // An upload-slot token has no file to download; upload.html is its page.
         if (data.linkType !== "download") { showExpiredView(); return; }
 
@@ -49,6 +52,42 @@ async function loadFileMetadata() {
         console.error('Error loading metadata:', err);
         showExpiredView();
     }
+}
+
+// A collection link: a fixed list of files, each downloaded on its own.
+function showCollection(data) {
+    const files = Array.isArray(data.files) ? data.files : [];
+    if (files.length === 0) { showExpiredView(); return; }
+    document.getElementById('collectionTitle').textContent = data.title || 'Shared files';
+    const total = files.reduce((sum, f) => sum + (f.fileSize || 0), 0);
+    document.getElementById('collectionSummary').textContent =
+        `${files.length} file${files.length === 1 ? '' : 's'}, ${formatFileSize(total)}`;
+    document.getElementById('collectionExpiresAt').textContent = dateTimeFormat.format(new Date(data.expiresAt));
+
+    const list = document.getElementById('sharedFileList');
+    list.innerHTML = '';
+    files.forEach(file => {
+        const li = document.createElement('li');
+        const name = document.createElement('span');
+        name.className = 'shared-file-name';
+        name.textContent = file.fileName;
+        const size = document.createElement('span');
+        size.className = 'file-size';
+        size.textContent = formatFileSize(file.fileSize);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ghost';
+        button.textContent = 'Download';
+        button.setAttribute('aria-label', `Download ${file.fileName}`);
+        button.addEventListener('click', () => {
+            window.location.href = `${API_URL}/api/share/${encodeURIComponent(token)}/files/${file.id}/download`;
+        });
+        li.append(name, size, button);
+        list.appendChild(li);
+    });
+
+    setVisible(loadingState, false);
+    setVisible(collectionView, true);
 }
 
 function triggerDownload() {

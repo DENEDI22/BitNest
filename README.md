@@ -26,7 +26,11 @@ Alle geplanten Features für diesen Milestone sind implementiert.
 ### Sammlungen (Collections)
 - Flache Gruppierung von Dateien statt Ordnern und Tags: eine Datei kann in mehreren Sammlungen liegen, ohne kopiert zu werden
 - Der Ersteller vergibt pro Benutzer drei unabhängige Rechte: Ansehen & Herunterladen, Hinzufügen, Entfernen
+- Die Startseite „Unsorted“ zeigt eigene Dateien, die in keiner für den Benutzer zugänglichen Sammlung liegen
+- Dateien per Drag & Drop in eine Sammlung legen oder aus ihr herausnehmen
+- Ein roter Punkt markiert Sammlungen, in die seit dem letzten Öffnen neue Dateien gekommen sind (im Browser gespeichert)
 - Hochladen direkt in eine Sammlung; Upload-Slots können empfangene Dateien in Sammlungen ablegen
+- Öffentliche Links aus einer Sammlung heraus: Upload-Link direkt in die Sammlung, Download-Link für ihre aktuellen Dateien (Momentaufnahme)
 - Warnung vor dem Löschen von Dateien, die andere über Sammlungen oder Share-Links erreichen
 - Spezifikation, Umsetzungsentscheidungen und API: [docs/collections.md](docs/collections.md)
 

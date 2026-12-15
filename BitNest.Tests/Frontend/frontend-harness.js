@@ -116,6 +116,10 @@ class FakeElement {
         (this.handlers[type] || []).forEach(fn => fn(e));
     }
     click() { this.dispatch('click'); }
+    // No layout: every element is a zero-size box at the origin.
+    get offsetWidth() { return 0; }
+    get offsetHeight() { return 0; }
+    getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
     focus() {}
     select() {}
 }
@@ -184,8 +188,12 @@ const document = {
     getElementById: id => documentElement.querySelector('#' + id),
     querySelector: selector => documentElement.querySelector(selector),
     querySelectorAll: selector => documentElement.querySelectorAll(selector),
-    createElement: tag => new FakeElement(tag)
+    createElement: tag => new FakeElement(tag),
+    activeElement: null
 };
+// Document-level listeners; tests fire them with documentEvents.dispatch('keydown', { key: 'Escape' }).
+const documentEvents = new FakeElement('#document');
+document.addEventListener = (type, fn) => documentEvents.addEventListener(type, fn);
 
 // ─── Browser globals ─────────────────────────────────────────────────────────
 
@@ -196,7 +204,9 @@ const storage = () => {
 };
 const window = {
     location: { origin: 'http://localhost:3000', href: '', search: options.search || '' },
-    localStorage: storage(), sessionStorage: storage()
+    localStorage: storage(), sessionStorage: storage(),
+    innerWidth: 1280, innerHeight: 800,
+    addEventListener() {}
 };
 if (options.persistedSession) window.localStorage.setItem('bitnest.refresh.local', 'saved-refresh');
 
@@ -296,3 +306,30 @@ const button = (root, label) => {
     assert.ok(found, `Missing button "${label}"`);
     return found;
 };
+// A DataTransfer for drag events. allows() applies the browser rule that a drop only fires when the
+// dropEffect chosen on dragover is one of those effectAllowed permits.
+const dragTransfer = () => ({
+    data: {}, effectAllowed: 'uninitialized', dropEffect: 'none', files: [],
+    setData(type, value) { this.data[type] = String(value); },
+    allows() {
+        const allowed = { uninitialized: ['copy', 'move', 'link'], all: ['copy', 'move', 'link'], copyLink: ['copy', 'link'],
+            copyMove: ['copy', 'move'], linkMove: ['link', 'move'], copy: ['copy'], move: ['move'], link: ['link'], none: [] };
+        return (allowed[this.effectAllowed] || []).includes(this.dropEffect);
+    }
+});
+// Action menus (main page): a row's ⋯ button fills the shared #actionMenu.
+const openMenu = root => {
+    const trigger = root.querySelector('.menu-trigger');
+    assert.ok(trigger, 'Missing ⋯ button');
+    trigger.click();
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true', 'the menu should be open');
+    return element('actionMenu');
+};
+// The labels of a row's menu; the menu is closed again afterwards.
+const menuLabels = root => {
+    const labels = buttonLabels(openMenu(root));
+    root.querySelector('.menu-trigger').click();
+    return labels;
+};
+// Opens a row's menu and returns its entry with this label (call .click() on it).
+const action = (root, label) => button(openMenu(root), label);

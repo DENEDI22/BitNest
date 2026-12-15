@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>BitNest Cloud</title>
-    <script src="main.js?v=20261205.3" defer></script>
-    <link rel="stylesheet" href="style.css?v=20261205.3">
+    <script src="main.js?v=20261208.4" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261208.4">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -59,7 +59,17 @@
 
         <section class="app-shell view-hidden" id="appContainer" aria-label="File application">
             <!-- Files View -->
-            <section id="filesView" aria-label="Files">
+            <section id="filesView" class="files-layout" aria-label="Files">
+                <nav class="sidebar" aria-label="Collections">
+                    <div class="sidebar-head">
+                        <h2>Collections</h2>
+                        <button class="icon-btn" id="newCollectionButton" type="button" aria-label="New collection" title="New collection">
+                            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+                        </button>
+                    </div>
+                    <ul class="collection-list" id="collectionBar"></ul>
+                </nav>
+
                 <section class="card files-card" aria-label="Files">
                     <div class="files-header">
                         <h2>Files</h2>
@@ -71,20 +81,21 @@
                         </div>
                     </div>
 
-                    <nav class="collection-bar" aria-label="Collections">
-                        <div class="collection-chips" id="collectionBar"></div>
-                        <button class="ghost new-collection-btn" id="newCollectionButton" type="button">New collection</button>
-                    </nav>
-
                     <div class="collection-header view-hidden" id="collectionHeader">
                         <div>
                             <h3 id="collectionTitle"></h3>
                             <p class="muted" id="collectionMeta"></p>
                         </div>
-                        <div class="collection-actions" id="collectionActions">
-                            <button class="ghost" id="membersButton" type="button">Members</button>
-                            <button class="ghost" id="renameCollectionButton" type="button">Rename</button>
-                            <button class="danger" id="deleteCollectionButton" type="button">Delete collection</button>
+                        <div class="collection-header-actions">
+                            <button class="icon-btn" id="collectionDownloadLinkButton" type="button" aria-label="Create a public download link" title="Public download link">
+                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5M4.75 7 8 10.25 11.25 7M3 13.5h10" /></svg>
+                            </button>
+                            <button class="icon-btn" id="collectionUploadLinkButton" type="button" aria-label="Create a public upload link" title="Public upload link">
+                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5V3M4.75 6 8 2.75 11.25 6M3 13.5h10" /></svg>
+                            </button>
+                            <button class="icon-btn menu-trigger" id="collectionMenuButton" type="button" aria-label="Collection actions" aria-haspopup="menu" aria-expanded="false">
+                                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6" /><circle cx="8" cy="8" r="1.6" /><circle cx="13" cy="8" r="1.6" /></svg>
+                            </button>
                         </div>
                     </div>
 
@@ -92,6 +103,7 @@
                         <input type="file" id="fileInput" class="file-input-hidden">
                         <span class="file-picker-title">Drop a file here or choose one</span>
                         <span class="file-picker-hint" id="uploadLimitHint">Any file size</span>
+                        <span class="file-picker-remove" id="dropZoneRemoveText">Remove from collection</span>
                     </label>
 
                     <div class="upload-status">
@@ -145,6 +157,9 @@
                 </section>
             </section>
         </section>
+
+        <!-- Actions for a file or collection: opened by its ⋯ button or a right click -->
+        <div class="action-menu view-hidden" id="actionMenu" role="menu"></div>
 
         <section id="authLoadingGate" class="card auth-loading-gate view-hidden" aria-live="polite">
             <div class="loader gate-loader" role="status" aria-label="Checking session"></div>
@@ -207,15 +222,70 @@
             </div>
         </div>
 
+        <!-- Public upload link into a collection -->
+        <div id="uploadLinkModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="uploadLinkTitle">
+            <div class="modal-content">
+                <h3 id="uploadLinkTitle">Public upload link</h3>
+                <p class="modal-file" id="uploadLinkCollectionName"></p>
+                <p class="muted">Anyone with the link can upload files, and they go straight into this collection. Guests don't see the collection or anything in it.</p>
+
+                <div class="field">
+                    <span>Link expires in</span>
+                    <div class="expiry-presets" id="uploadLinkExpiryPresets">
+                        <button class="preset-btn" type="button" data-hours="1">1 hour</button>
+                        <button class="preset-btn" type="button" data-hours="24">24 hours</button>
+                        <button class="preset-btn" type="button" data-days="7">7 days</button>
+                        <button class="preset-btn" type="button" data-days="30">30 days</button>
+                    </div>
+                </div>
+                <label class="field" for="uploadLinkExpiryInput">
+                    <span>Or pick a date and time</span>
+                    <input type="datetime-local" id="uploadLinkExpiryInput" />
+                </label>
+
+                <div class="field">
+                    <span>Max files</span>
+                    <div class="expiry-presets" id="uploadLinkCountPresets">
+                        <button class="preset-btn" type="button" data-count="1">1</button>
+                        <button class="preset-btn" type="button" data-count="5">5</button>
+                        <button class="preset-btn" type="button" data-count="10">10</button>
+                        <button class="preset-btn" type="button" data-count="25">25</button>
+                    </div>
+                    <input type="number" id="uploadLinkCountInput" min="1" aria-label="Max files">
+                </div>
+
+                <label class="field" for="uploadLinkDescription">
+                    <span>Label, shown to uploaders (optional)</span>
+                    <input type="text" id="uploadLinkDescription" maxlength="200" placeholder="e.g. Photos from the event">
+                </label>
+
+                <p id="uploadLinkError" class="auth-message hidden" data-tone="error" role="alert"></p>
+
+                <div class="modal-actions">
+                    <button id="createUploadLinkBtn" class="primary" type="button">Create link</button>
+                    <button id="closeUploadLinkBtn" class="ghost" type="button">Close</button>
+                </div>
+
+                <div id="uploadLinkResult" class="generated-link" style="display:none;">
+                    <p class="success">Link created. Copy it now: it won't be shown again.</p>
+                    <div class="copy-row">
+                        <input type="text" id="uploadLinkUrl" readonly />
+                        <button id="copyUploadLinkBtn" class="ghost" type="button">Copy</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Share Link Modal -->
         <div id="shareLinkModal" class="modal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle">
             <div class="modal-content">
                 <h3 id="shareModalTitle">Share a download link</h3>
                 <p class="modal-file" id="shareFileName"></p>
+                <p class="muted view-hidden" id="shareNote"></p>
 
                 <div class="field">
                     <span>Link expires in</span>
-                    <div class="expiry-presets">
+                    <div class="expiry-presets" id="shareExpiryPresets">
                         <button class="preset-btn" type="button" data-hours="1">1 hour</button>
                         <button class="preset-btn" type="button" data-hours="24">24 hours</button>
                         <button class="preset-btn" type="button" data-days="7">7 days</button>

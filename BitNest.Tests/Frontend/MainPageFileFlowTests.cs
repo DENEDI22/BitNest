@@ -78,15 +78,54 @@ public class MainPageFileFlowTests
         """);
 
     [Fact]
-    public Task Delete_button_is_rendered_only_for_files_the_user_may_delete() => Run(SignedIn(TwoFiles) + """
+    public Task Delete_action_is_offered_only_for_files_the_user_may_delete() => Run(SignedIn(TwoFiles) + """
         const rows = element('fileList').children;
-        assert.deepEqual(buttonLabels(rows[0]), ['Download', 'Share', 'Collections', 'Delete']);
-        assert.deepEqual(buttonLabels(rows[1]), ['Download', 'Share', 'Collections']);
+        assert.deepEqual(menuLabels(rows[0]), ['Download', 'Share', 'Collections', 'Delete']);
+        assert.deepEqual(menuLabels(rows[1]), ['Download', 'Share', 'Collections']);
+        """);
+
+    [Fact]
+    public Task File_actions_open_from_the_dots_button_or_a_right_click_and_close_again() => Run(SignedIn(TwoFiles) + """
+        const rows = element('fileList').children;
+        const menu = element('actionMenu');
+        assert.equal(hidden('actionMenu'), true);
+        assert.deepEqual(buttonLabels(rows[0].querySelector('.file-controls')), [''], 'only the dots button is on the row');
+        assert.equal(rows[0].querySelector('.menu-trigger').getAttribute('aria-label'), 'Actions for report.final.pdf');
+
+        // A right click opens the menu at the pointer, kept inside the window.
+        let prevented = false;
+        rows[1].dispatch('contextmenu', { clientX: 5000, clientY: 40, preventDefault() { prevented = true; } });
+        assert.equal(prevented, true, 'the browser menu is replaced');
+        assert.equal(hidden('actionMenu'), false);
+        assert.deepEqual(buttonLabels(menu), ['Download', 'Share', 'Collections']);
+        assert.equal(menu.style.left, '1272px');
+        assert.equal(menu.style.top, '40px');
+
+        // A click elsewhere closes it; a click inside does not.
+        documentEvents.dispatch('click', { target: menu });
+        assert.equal(hidden('actionMenu'), false);
+        documentEvents.dispatch('click', { target: element('fileList') });
+        assert.equal(hidden('actionMenu'), true);
+
+        // Escape closes it, and so does the dots button that opened it.
+        openMenu(rows[0]);
+        assert.equal(menu.querySelectorAll('.menu-item').map(b => b.dataset.tone ?? null).at(-1), 'danger');
+        documentEvents.dispatch('keydown', { key: 'Escape' });
+        assert.equal(hidden('actionMenu'), true);
+        assert.equal(rows[0].querySelector('.menu-trigger').getAttribute('aria-expanded'), 'false');
+        openMenu(rows[0]);
+        rows[0].querySelector('.menu-trigger').click();
+        assert.equal(hidden('actionMenu'), true);
+
+        // Choosing an entry closes the menu and runs it.
+        action(rows[0], 'Share').click();
+        assert.equal(hidden('actionMenu'), true);
+        assert.equal(element('shareLinkModal').style.display, 'flex');
         """);
 
     [Fact]
     public Task Successful_delete_reloads_the_list_and_storage_usage() => Run(SignedIn(TwoFiles) + $$"""
-        button(element('fileList').children[0], 'Delete').click();
+        action(element('fileList').children[0], 'Delete').click();
         await tick();
         assert.equal(header(pending[0], 'Authorization'), 'Bearer ' + tokens.accessToken);
         await respondTo('GET', '/Storage/1/deletion-impact', 200, {{NoImpact}});
@@ -169,7 +208,7 @@ public class MainPageFileFlowTests
         assert.equal(element('uploadProgress').classList.contains('hidden'), true);
         assert.equal(element('fileInput').value, '');
         assert.deepEqual(pending.map(r => r.method + ' ' + r.path), ['GET /Storage/1', 'GET /auth/me', 'GET /api/collections']);
-        assert.equal(xhr.body.get('collectionIds'), null, 'uploads in All files go into no collection');
+        assert.equal(xhr.body.get('collectionIds'), null, 'uploads in Unsorted go into no collection');
         await respond(200, [{ Id: 3, FileName: 'notes.txt', Size: 100, IsOwner: true }]);
         await respond(200, { id: 7, isAdmin: false, usedBytes: 2148, storageQuotaBytes: 1048576, maxUploadBytes: 4096 });
         await respond(200, []);
@@ -219,7 +258,7 @@ public class MainPageFileFlowTests
 
     [Fact]
     public Task Download_navigates_to_download_endpoint_with_access_token() => Run(SignedIn(TwoFiles) + """
-        button(element('fileList').children[1], 'Download').click();
+        action(element('fileList').children[1], 'Download').click();
         await tick();
         assert.equal(window.location.href,
             'http://localhost:3000/Storage/download/2?token=' + encodeURIComponent(tokens.accessToken));
@@ -233,10 +272,10 @@ public class MainPageFileFlowTests
     public Task Share_link_preset_expiry_is_sent_as_the_chosen_duration_in_any_timezone(string timeZone) =>
         Run(SignedIn(TwoFiles) + $$"""
         process.env.TZ = '{{timeZone}}';
-        button(element('fileList').children[0], 'Share').click();
+        action(element('fileList').children[0], 'Share').click();
         assert.equal(element('shareLinkModal').style.display, 'flex');
         assert.equal(element('shareFileName').textContent, 'report.final.pdf');
-        document.querySelectorAll('.preset-btn').find(b => b.dataset.hours === '1').click();
+        element('shareExpiryPresets').querySelectorAll('.preset-btn').find(b => b.dataset.hours === '1').click();
         const before = Date.now();
         element('createLinkBtn').click();
         await tick();
@@ -254,7 +293,7 @@ public class MainPageFileFlowTests
 
     [Fact]
     public Task Share_link_error_shows_server_message_in_modal() => Run(SignedIn(TwoFiles) + """
-        button(element('fileList').children[0], 'Share').click();
+        action(element('fileList').children[0], 'Share').click();
         element('createLinkBtn').click();
         await tick();
         await respondTo('POST', '/api/sharepoint/links', 400, { message: 'Expiry date must be in the future.' });

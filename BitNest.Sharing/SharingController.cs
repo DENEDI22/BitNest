@@ -11,10 +11,13 @@ namespace BitNest.Sharing;
 public sealed class SharingController(SharingDbContext db, ObjectStore objects, SharingSettings settings) : ControllerBase
 {
     private static string HashToken(string token) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
-    private LinkResponse ToResponse(PublishedLink l) => new(l.Id, l.FileId, l.UserId, l.FileName, l.ShareUrl,
-        l.CreatedAt, l.ExpiresAt, l.LinkType, l.Description, l.MaxFileCount, l.UploadCount);
+    private const string CollectionLink = "collection";
+    private const int MaxCollectionLinkFiles = 1000;
 
-    private async Task<IActionResult> Create(PublishedLink link)
+    private LinkResponse ToResponse(PublishedLink l, int? fileCount = null) => new(l.Id, l.FileId, l.UserId, l.FileName, l.ShareUrl,
+        l.CreatedAt, l.ExpiresAt, l.LinkType, l.Description, l.MaxFileCount, l.UploadCount, fileCount);
+
+    private async Task<IActionResult> Create(PublishedLink link, IReadOnlyList<PublishedLinkFile>? files = null)
     {
         if (link.ExpiresAt <= DateTime.UtcNow) return BadRequest();
         var token = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(64));
@@ -22,7 +25,13 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
         link.ShareUrl = $"{settings.PublicUrl}/{(link.LinkType == "upload" ? "upload" : "share")}.html?token={token}";
         db.Links.Add(link);
         await db.SaveChangesAsync(HttpContext.RequestAborted);
-        return Ok(ToResponse(link));
+        if (files is { Count: > 0 })
+        {
+            foreach (var file in files) file.LinkId = link.Id;
+            db.LinkFiles.AddRange(files);
+            await db.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        return Ok(ToResponse(link, files?.Count));
     }
 
     [HttpPut("internal/objects/{hash}")]
@@ -49,6 +58,37 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
         return result;
     }
 
+    /// <summary>
+    /// A download link for a fixed list of files, a snapshot of a collection. Files deleted while the link is being
+    /// made are left out; only when none remain is there nothing to publish.
+    /// </summary>
+    [HttpPost("internal/collection-links")]
+    public async Task<IActionResult> PublishCollection(PublishCollectionRequest request)
+    {
+        var files = (request.Files ?? []).DistinctBy(x => x.FileId).ToList();
+        if (files.Count == 0 || files.Count > MaxCollectionLinkFiles || string.IsNullOrWhiteSpace(request.Title)) return BadRequest();
+        foreach (var file in files)
+        {
+            var path = objects.GetPath(file.ContentHash);
+            if (!System.IO.File.Exists(path) || new FileInfo(path).Length != file.FileSize) return BadRequest();
+        }
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        // The same per-file locks as single-file publication and revocation, taken in order so that concurrent
+        // publications cannot deadlock.
+        foreach (var fileId in files.Select(x => x.FileId).Order())
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({fileId})");
+        var ids = files.Select(x => x.FileId).ToList();
+        var revoked = await db.RevokedFiles.Where(x => ids.Contains(x.FileId)).Select(x => x.FileId).ToListAsync();
+        files = files.Where(x => !revoked.Contains(x.FileId)).ToList();
+        if (files.Count == 0) return Conflict();
+        var result = await Create(new PublishedLink { UserId = request.UserId, FileName = request.Title.Trim(),
+                FileSize = files.Sum(x => x.FileSize), ExpiresAt = request.ExpiresAt, LinkType = CollectionLink },
+            files.Select(x => new PublishedLinkFile { FileId = x.FileId, FileName = x.FileName,
+                ContentHash = x.ContentHash, FileSize = x.FileSize }).ToList());
+        await transaction.CommitAsync();
+        return result;
+    }
+
     [HttpPost("internal/slots")]
     public async Task<IActionResult> Slot(SlotRequest request)
     {
@@ -66,9 +106,17 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
     }
 
     [HttpGet("internal/links/{userId:int}")]
-    public async Task<IActionResult> List(int userId) => Ok((await db.Links.AsNoTracking()
-        .Where(x => x.UserId == userId && x.RevokedAt == null && x.ExpiresAt > DateTime.UtcNow)
-        .OrderByDescending(x => x.CreatedAt).ToListAsync()).Select(ToResponse));
+    public async Task<IActionResult> List(int userId)
+    {
+        var links = await db.Links.AsNoTracking()
+            .Where(x => x.UserId == userId && x.RevokedAt == null && x.ExpiresAt > DateTime.UtcNow)
+            .OrderByDescending(x => x.CreatedAt).ToListAsync();
+        var collectionIds = links.Where(x => x.LinkType == CollectionLink).Select(x => x.Id).ToList();
+        var counts = await db.LinkFiles.Where(x => collectionIds.Contains(x.LinkId))
+            .GroupBy(x => x.LinkId).Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count);
+        return Ok(links.Select(l => ToResponse(l, l.LinkType == CollectionLink ? counts.GetValueOrDefault(l.Id) : null)));
+    }
 
     [HttpDelete("internal/links/{id:int}/{userId:int}")]
     public async Task<IActionResult> Revoke(int id, int userId)
@@ -82,7 +130,8 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
     [HttpGet("internal/files/{fileId:int}/links")]
     public async Task<IActionResult> FileLinks(int fileId) => Ok(new
     {
-        active = await db.Links.CountAsync(x => x.FileId == fileId && x.RevokedAt == null && x.ExpiresAt > DateTime.UtcNow)
+        active = await db.Links.CountAsync(x => (x.FileId == fileId || db.LinkFiles.Any(f => f.LinkId == x.Id && f.FileId == fileId))
+            && x.RevokedAt == null && x.ExpiresAt > DateTime.UtcNow)
     });
 
     [HttpDelete("internal/files/{fileId:int}")]
@@ -94,6 +143,17 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
             db.RevokedFiles.Add(new RevokedFile { FileId = fileId });
         await db.Links.Where(x => x.FileId == fileId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, DateTime.UtcNow));
+        // The file leaves every collection link; a collection link left with no files is revoked. Locking those
+        // links serializes concurrent deletions of their files, so the last one to go always sees the link empty.
+        var collectionLinks = await db.LinkFiles.Where(x => x.FileId == fileId).Select(x => x.LinkId).Distinct().ToListAsync();
+        if (collectionLinks.Count > 0)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM \"Links\" WHERE \"Id\" = ANY({collectionLinks.Order().ToArray()}) ORDER BY \"Id\" FOR UPDATE");
+            await db.LinkFiles.Where(x => x.FileId == fileId).ExecuteDeleteAsync();
+            await db.Links.Where(x => collectionLinks.Contains(x.Id) && x.RevokedAt == null && !db.LinkFiles.Any(f => f.LinkId == x.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, DateTime.UtcNow));
+        }
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return NoContent();
@@ -107,6 +167,14 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
     {
         var link = await Resolve(token);
         if (link == null) return NotFound();
+        if (link.LinkType == CollectionLink)
+        {
+            var files = await db.LinkFiles.AsNoTracking().Where(x => x.LinkId == link.Id)
+                .OrderBy(x => x.FileName).ThenBy(x => x.Id)
+                .Select(x => new { x.Id, x.FileName, x.FileSize }).ToListAsync();
+            if (files.Count == 0) return NotFound();
+            return Ok(new { link.LinkType, Title = link.FileName, link.ExpiresAt, Files = files });
+        }
         return link.LinkType == "upload"
             ? Ok(new { link.LinkType, link.OwnerUsername, link.CreatedAt, link.ExpiresAt, link.Description, link.MaxFileCount, link.UploadCount })
             : Ok(new { link.LinkType, link.FileName, link.FileSize, link.ExpiresAt });
@@ -118,6 +186,17 @@ public sealed class SharingController(SharingDbContext db, ObjectStore objects, 
         var link = await Resolve(token);
         if (link == null || link.LinkType != "download") return NotFound();
         return PhysicalFile(objects.GetPath(link.ContentHash!), "application/octet-stream", link.FileName, enableRangeProcessing: true);
+    }
+
+    /// <summary>One file of a collection link; fileId is the link's own file number, not the private file id.</summary>
+    [HttpGet("api/share/{token}/files/{fileId:int}/download")]
+    public async Task<IActionResult> DownloadFromCollection(string token, int fileId)
+    {
+        var link = await Resolve(token);
+        if (link == null || link.LinkType != CollectionLink) return NotFound();
+        var file = await db.LinkFiles.AsNoTracking().FirstOrDefaultAsync(x => x.Id == fileId && x.LinkId == link.Id);
+        if (file == null) return NotFound();
+        return PhysicalFile(objects.GetPath(file.ContentHash), "application/octet-stream", file.FileName, enableRangeProcessing: true);
     }
 
     [HttpPost("api/share/{token}/upload")]

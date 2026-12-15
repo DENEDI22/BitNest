@@ -555,6 +555,33 @@ input[type="checkbox"] {
     background: rgba(58, 254, 192, 0.08);
 }
 
+/* A file row dragged from the list while a collection is open: the field takes it out of the collection. */
+.file-picker-remove {
+    display: none;
+    font-weight: 600;
+}
+
+.upload-row.remove-mode {
+    border-color: rgba(255, 125, 110, 0.55);
+    background: rgba(255, 125, 110, 0.06);
+    color: var(--danger);
+}
+
+.upload-row.remove-mode .file-picker-title,
+.upload-row.remove-mode .file-picker-hint {
+    display: none;
+}
+
+.upload-row.remove-mode .file-picker-remove {
+    display: inline;
+}
+
+.upload-row.remove-mode.drag-over {
+    border-style: solid;
+    border-color: var(--danger);
+    background: rgba(255, 125, 110, 0.14);
+}
+
 .upload-row.uploading {
     opacity: 0.6;
     pointer-events: none;
@@ -653,6 +680,14 @@ input[type="checkbox"] {
     background: rgba(255, 255, 255, 0.03);
 }
 
+#fileList li[draggable="true"] {
+    cursor: grab;
+}
+
+#fileList li.dragging {
+    opacity: 0.45;
+}
+
 .file-info {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 7.5rem;
@@ -739,55 +774,298 @@ input[type="checkbox"] {
 
 /* ─── Collections ───────────────────────────────────────────────────────── */
 
-.collection-bar {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    margin: 6px 0 18px;
+/* The sidebar sits beside the files panel, outside the glass: a quiet column of collections. */
+.files-layout {
+    display: grid;
+    grid-template-columns: 210px minmax(0, 1fr);
+    align-items: start;
+    gap: 20px;
 }
 
-.collection-chips {
-    display: flex;
-    flex: 1;
-    flex-wrap: wrap;
-    gap: 6px;
+/* With room to spare, the sidebar hangs in the left margin and the files panel takes the full column. */
+@media (min-width: 1560px) {
+    .files-layout {
+        margin-left: calc(-210px - 20px);
+    }
+}
+
+.sidebar {
+    position: sticky;
+    top: 100px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
     min-width: 0;
+    padding-top: 18px;
 }
 
-.collection-tab {
-    display: inline-flex;
+.sidebar-head {
+    display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
-    min-height: 34px;
-    padding: 0 14px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--muted);
-    font-size: var(--step--1);
+    padding: 0 4px 0 12px;
 }
 
-.collection-tab:hover {
+.sidebar-head h2 {
+    color: var(--muted);
+    font-family: var(--ui);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+}
+
+.collection-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.collection-item {
+    position: relative;
+    display: flex;
+    align-items: center;
+    border-radius: var(--radius-s);
+}
+
+/* "All files" is not a collection: a hairline sets it apart from the list below it. */
+.collection-item:first-child {
+    margin-bottom: 6px;
+}
+
+.collection-item:first-child::after {
+    content: "";
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: -5px;
+    height: 1px;
+    background: var(--line);
+}
+
+.collection-item:hover {
+    background: rgba(255, 255, 255, 0.04);
+}
+
+/* While a file is dragged: collections that would take it are outlined; the one under the pointer lights up. */
+.collection-item.drop-target {
+    outline: 1px dashed rgba(58, 254, 192, 0.45);
+    outline-offset: -1px;
+}
+
+.collection-item.drop-target.drag-over {
+    outline-style: solid;
+    outline-color: var(--acid);
+    background: rgba(58, 254, 192, 0.12);
+}
+
+.collection-item.drop-target.drag-over .collection-tab {
     color: var(--text);
 }
 
+.collection-tab {
+    flex: 1;
+    justify-content: flex-start;
+    gap: 10px;
+    min-width: 0;
+    min-height: 38px;
+    padding: 0 12px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: var(--step--1);
+    text-align: left;
+}
+
+.collection-tab:hover {
+    background: transparent;
+    color: var(--text);
+}
+
+.collection-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.collection-item:has(.collection-tab[aria-pressed="true"]) {
+    background: rgba(58, 254, 192, 0.08);
+}
+
 .collection-tab[aria-pressed="true"] {
-    border-color: transparent;
-    background: var(--gradient);
-    color: var(--night);
+    color: var(--text);
     font-weight: 600;
 }
 
-.collection-count {
-    color: inherit;
-    font-variant-numeric: tabular-nums;
-    opacity: 0.7;
+.collection-tab[aria-pressed="true"]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 9px;
+    bottom: 9px;
+    width: 3px;
+    border-radius: 3px;
+    background: var(--gradient);
 }
 
-.new-collection-btn {
+/* Files arrived since the user last opened the collection. */
+.new-dot {
     flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--danger);
+    box-shadow: 0 0 0 3px rgba(255, 125, 110, 0.18);
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.collection-count {
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+}
+
+.collection-item .menu-trigger {
+    margin-right: 3px;
+}
+
+/* ⋯ and + buttons: square, borderless until hovered. */
+.icon-btn {
+    flex: none;
+    width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--muted);
+}
+
+.icon-btn:hover,
+.icon-btn[aria-expanded="true"] {
+    border-color: rgba(200, 255, 230, 0.16);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text);
+}
+
+.file-controls .icon-btn {
+    padding: 0;
+}
+
+.icon-btn svg {
+    width: 16px;
+    height: 16px;
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+}
+
+.menu-trigger svg {
+    stroke: none;
+}
+
+/* Line icons (arrows, plus) are drawn with the stroke only. */
+.icon-btn:not(.menu-trigger) svg {
+    fill: none;
+}
+
+.collection-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* Row ⋯ buttons recede until the row is hovered or focused; touch screens always show them. */
+@media (hover: hover) {
+    .collection-item .menu-trigger,
+    #fileList li .menu-trigger {
+        opacity: 0.7;
+    }
+
+    .collection-item:hover .menu-trigger,
+    .collection-item:focus-within .menu-trigger,
+    #fileList li:hover .menu-trigger,
+    #fileList li:focus-within .menu-trigger,
+    .menu-trigger[aria-expanded="true"] {
+        opacity: 1;
+    }
+}
+
+.action-menu {
+    position: fixed;
+    z-index: 40;
+    display: grid;
+    gap: 2px;
+    min-width: 200px;
+    padding: 6px;
+    border: 1px solid var(--glass-edge);
+    border-radius: 12px;
+    background: rgba(10, 30, 20, 0.96);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 22px 50px -14px rgba(0, 0, 0, 0.85);
+}
+
+.menu-item {
+    position: relative;
+    justify-content: flex-start;
+    width: 100%;
     min-height: 34px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
     font-size: var(--step--1);
+    text-align: left;
+    white-space: nowrap;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+    background: rgba(255, 255, 255, 0.07);
+}
+
+.menu-item:active {
+    transform: none;
+}
+
+.menu-item[data-tone="danger"] {
+    color: var(--danger);
+}
+
+.menu-item[data-tone="danger"]:hover,
+.menu-item[data-tone="danger"]:focus-visible {
+    background: rgba(255, 125, 110, 0.12);
+}
+
+/* Destructive entries stand apart from the rest. */
+.menu-item:not([data-tone="danger"]) + .menu-item[data-tone="danger"] {
+    margin-top: 5px;
+}
+
+.menu-item:not([data-tone="danger"]) + .menu-item[data-tone="danger"]::before {
+    content: "";
+    position: absolute;
+    top: -4px;
+    left: 6px;
+    right: 6px;
+    height: 1px;
+    background: var(--line);
 }
 
 .collection-header {
@@ -808,18 +1086,6 @@ input[type="checkbox"] {
 }
 
 .collection-header .muted {
-    font-size: var(--step--1);
-}
-
-.collection-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-
-.collection-actions button {
-    min-height: 32px;
-    padding: 0 12px;
     font-size: var(--step--1);
 }
 
@@ -1203,6 +1469,32 @@ input[type="checkbox"] {
     font-weight: 500;
 }
 
+.shared-files {
+    margin: 22px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.shared-files li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 16px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+}
+
+.shared-file-name {
+    overflow-wrap: anywhere;
+    font-weight: 500;
+}
+
+.shared-files button {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: var(--step--1);
+}
+
 .share-actions .primary {
     min-height: 48px;
     padding: 0 28px;
@@ -1243,7 +1535,6 @@ input[type="checkbox"] {
         text-align: left;
     }
 
-    #fileList li,
     .admin-user-item {
         grid-template-columns: 1fr;
     }
@@ -1252,13 +1543,45 @@ input[type="checkbox"] {
         grid-template-columns: minmax(0, 1fr) auto;
     }
 
-    .file-controls,
     .admin-user-actions {
         justify-content: flex-start;
     }
 
-    .collection-bar {
-        flex-direction: column;
+    .files-layout {
+        grid-template-columns: 1fr;
+        gap: 12px;
+    }
+
+    .sidebar {
+        position: static;
+        padding-top: 0;
+    }
+
+    .collection-list {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+    }
+
+    .collection-item {
+        flex: none;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+    }
+
+    .collection-item:first-child {
+        margin-bottom: 0;
+    }
+
+    .collection-item:first-child::after,
+    .collection-tab[aria-pressed="true"]::before {
+        display: none;
+    }
+
+    .collection-tab {
+        min-height: 34px;
+        max-width: 60vw;
     }
 
     .admin-user-info {

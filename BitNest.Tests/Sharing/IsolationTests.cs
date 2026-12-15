@@ -40,7 +40,7 @@ public class IsolationTests
     {
         using var db = new SharingDbContext(new DbContextOptionsBuilder<SharingDbContext>()
             .UseNpgsql("Host=unused;Database=unused").Options);
-        Assert.Equal(new[] { "IncomingUpload", "PublishedLink", "RevokedFile" },
+        Assert.Equal(new[] { "IncomingUpload", "PublishedLink", "PublishedLinkFile", "RevokedFile" },
             db.Model.GetEntityTypes().Select(x => x.ClrType.Name).Order().ToArray());
         Assert.DoesNotContain(typeof(SharingDbContext).Assembly.GetReferencedAssemblies(), x => x.Name == "BitNest");
         Assert.DoesNotContain(db.Model.GetEntityTypes(), x => x.ClrType.Assembly == typeof(AppDbContext).Assembly);

@@ -131,6 +131,40 @@ namespace BitNest.Sharing.Migrations
                     b.ToTable("Links");
                 });
 
+            modelBuilder.Entity("BitNest.Sharing.PublishedLinkFile", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("FileId")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("FileSize")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("LinkId")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FileId");
+
+                    b.HasIndex("LinkId");
+
+                    b.ToTable("LinkFiles");
+                });
+
             modelBuilder.Entity("BitNest.Sharing.RevokedFile", b =>
                 {
                     b.Property<int>("FileId")
@@ -139,6 +173,15 @@ namespace BitNest.Sharing.Migrations
                     b.HasKey("FileId");
 
                     b.ToTable("RevokedFiles");
+                });
+
+            modelBuilder.Entity("BitNest.Sharing.PublishedLinkFile", b =>
+                {
+                    b.HasOne("BitNest.Sharing.PublishedLink", null)
+                        .WithMany()
+                        .HasForeignKey("LinkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

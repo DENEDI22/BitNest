@@ -194,11 +194,20 @@ public class StorageService
         await ctx.SaveChangesAsync();
     }
 
-    /// <summary>One page (50 files) of the files the user can see, optionally only those in one collection.</summary>
-    public async Task<List<FileMetadataDTO>> ListFilesAsync(int pageNumber, int currentUserId, int? collectionId = null)
+    /// <summary>
+    /// One page (50 files) of the files the user can see, optionally only those in one collection, or only the
+    /// unsorted ones: the user's own files in no collection they can open. A file in a collection the user may
+    /// only add to, or lost access to, is still theirs and stays reachable there.
+    /// </summary>
+    public async Task<List<FileMetadataDTO>> ListFilesAsync(int pageNumber, int currentUserId, int? collectionId = null,
+        bool unsorted = false)
     {
         var query = ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanView(currentUserId));
         if (collectionId is { } id) query = query.Where(x => x.Collections.Any(cf => cf.CollectionId == id));
+        if (unsorted)
+            query = query.Where(x => x.OwnerUserId == currentUserId && !x.Collections.Any(cf =>
+                cf.Collection.CreatedByUserId == currentUserId ||
+                cf.Collection.Permissions.Any(p => p.UserId == currentUserId && p.CanViewDownload)));
         var canDelete = AccessRules.CanDelete(currentUserId);
         var page = await query
             .OrderBy(x => x.Id)
@@ -242,8 +251,9 @@ public class StorageService
         }).ToList();
     }
 
-    public async Task<string> GetFilesAsJsonAsync(int pageNumber, int currentUserId, int? collectionId = null) =>
-        JsonSerializer.Serialize(await ListFilesAsync(pageNumber, currentUserId, collectionId));
+    public async Task<string> GetFilesAsJsonAsync(int pageNumber, int currentUserId, int? collectionId = null,
+        bool unsorted = false) =>
+        JsonSerializer.Serialize(await ListFilesAsync(pageNumber, currentUserId, collectionId, unsorted));
 
     public Task<bool> CanAccessFileAsync(int fileId, int currentUserId) =>
         ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanView(currentUserId)).AnyAsync(x => x.Id == fileId);

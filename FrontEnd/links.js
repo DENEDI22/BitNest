@@ -169,9 +169,12 @@ async function loadLinks() {
                 <tr data-link-id="${link.id}">
                     <td>${link.linkType === "upload"
                         ? (link.description ? escapeHtml(link.description) : '<span class="muted">\u2014</span>')
-                        : escapeHtml(link.fileName || "\u2014")}</td>
+                        : escapeHtml(link.fileName || "\u2014")}${link.linkType === "collection"
+                        ? ` <span class="muted">\u00b7 ${link.fileCount} file${link.fileCount === 1 ? "" : "s"}</span>` : ""}</td>
                     <td>${link.linkType === "upload"
                         ? '<span class="tag tag-upload">Upload</span>'
+                        : link.linkType === "collection"
+                        ? '<span class="tag tag-download">Collection</span>'
                         : '<span class="tag tag-download">Download</span>'}</td>
                     <td class="link-date">${formatDate(link.createdAt)}</td>
                     <td class="link-date">${formatDateTime(link.expiresAt)}</td>

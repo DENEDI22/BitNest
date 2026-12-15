@@ -256,6 +256,66 @@ public class SharingWorkflowTests
     }
 
     [PostgresFact]
+    public async Task Collection_link_shares_a_snapshot_and_ends_when_its_last_file_is_deleted()
+    {
+        await using var fixture = new SharingFixture();
+        await fixture.InitializeAsync();
+        await using var db = fixture.PrivateDb();
+        var owner = User("owner");
+        db.Users.Add(owner);
+        await db.SaveChangesAsync();
+        var storage = fixture.Storage(db);
+        await storage.UploadFile(File(Encoding.UTF8.GetBytes("first")), "b.txt", ".txt", owner.Id);
+        await storage.UploadFile(File(Encoding.UTF8.GetBytes("second")), "a.txt", ".txt", owner.Id);
+        var files = await db.Files.OrderBy(x => x.Id).ToListAsync();
+        var trip = new Collection { Name = "Trip", CreatedByUserId = owner.Id };
+        files.ForEach(f => trip.Files.Add(new CollectionFile { FileId = f.Id, AddedByUserId = owner.Id }));
+        var empty = new Collection { Name = "Empty", CreatedByUserId = owner.Id };
+        db.Collections.AddRange(trip, empty);
+        await db.SaveChangesAsync();
+        var service = new SharepointLinkService(db, storage, fixture.Client);
+        Assert.Null(await service.CreateCollectionLinkAsync(empty.Id, empty.Name, owner.Id, DateTime.UtcNow.AddHours(1)));
+
+        var link = (await service.CreateCollectionLinkAsync(trip.Id, trip.Name, owner.Id, DateTime.UtcNow.AddHours(1)))!;
+        Assert.StartsWith("https://public.example/share.html?token=", link.ShareUrl);
+        Assert.Equal(("collection", "Trip", 2), (link.LinkType, link.FileName, link.FileCount));
+        var listed = Assert.Single(await service.GetActiveLinksForUserAsync(owner.Id));
+        Assert.Equal(2, listed.FileCount);
+
+        // The guest sees the files sorted by name, numbered by the link, not by private file ids.
+        var metadata = await fixture.Public.GetFromJsonAsync<JsonElement>($"api/share/{Token(link)}");
+        Assert.Equal("Trip", metadata.GetProperty("title").GetString());
+        var shared = metadata.GetProperty("files").EnumerateArray()
+            .Select(f => (Id: f.GetProperty("id").GetInt32(), Name: f.GetProperty("fileName").GetString())).ToList();
+        Assert.Equal(["a.txt", "b.txt"], shared.Select(f => f.Name));
+        Assert.Equal("second"u8.ToArray(), await fixture.Public.GetByteArrayAsync($"api/share/{Token(link)}/files/{shared[0].Id}/download"));
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(link)}/download")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(link)}/files/{shared[0].Id + 1000}/download")).StatusCode);
+
+        // A snapshot: a file added to the collection later is not shared.
+        await storage.UploadFile(File(Encoding.UTF8.GetBytes("later")), "later.txt", ".txt", owner.Id, collectionIds: [trip.Id]);
+        Assert.Equal(2, (await fixture.Public.GetFromJsonAsync<JsonElement>($"api/share/{Token(link)}")).GetProperty("files").GetArrayLength());
+
+        // Deleting a file takes it out of the link; deleting the last one revokes the link.
+        var impact = await new CollectionService(db, storage, fixture.Client).GetDeletionImpactAsync(files[1].Id, owner.Id);
+        Assert.Equal(1, impact.ActiveShareLinks);
+        await storage.SafeDeleteFile(files[1].Id);
+        var remaining = await fixture.Public.GetFromJsonAsync<JsonElement>($"api/share/{Token(link)}");
+        Assert.Equal(["b.txt"], remaining.GetProperty("files").EnumerateArray().Select(f => f.GetProperty("fileName").GetString()));
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(link)}/files/{shared[0].Id}/download")).StatusCode);
+        await storage.SafeDeleteFile(files[0].Id);
+        Assert.Equal(HttpStatusCode.NotFound, (await fixture.Public.GetAsync($"api/share/{Token(link)}")).StatusCode);
+        Assert.Empty(await service.GetActiveLinksForUserAsync(owner.Id));
+        await using var publicDb = fixture.PublicDb();
+        Assert.NotNull((await publicDb.Links.SingleAsync()).RevokedAt);
+
+        // Republishing a deleted file is refused, alone or as the only file of a collection link.
+        using var stale = await fixture.Internal.PostAsJsonAsync("internal/collection-links", new PublishCollectionRequest(owner.Id, "Trip",
+            [new PublishedFile(files[0].Id, files[0].Name, files[0].ContentHash, files[0].Size)], DateTime.UtcNow.AddHours(1)));
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+    }
+
+    [PostgresFact]
     public async Task Guest_uploads_land_in_the_slots_collections_the_owner_may_still_add_to()
     {
         await using var fixture = new SharingFixture();

@@ -3,9 +3,9 @@
 
 <head>
     <meta charset="utf-8">
-    <title>Download File — BitNest Cloud</title>
-    <script src="share.js?v=20261205.2" defer></script>
-    <link rel="stylesheet" href="style.css?v=20261205.2">
+    <title>Download — BitNest Cloud</title>
+    <script src="share.js?v=20261208.1" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261208.4">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -36,6 +36,18 @@
                 <div class="share-actions">
                     <button id="downloadBtn" class="primary" type="button">Download file</button>
                 </div>
+            </section>
+        </section>
+
+        <section id="collectionView" class="view-hidden" aria-label="Shared files">
+            <section class="card public-card">
+                <p class="public-intro">Files were shared with you</p>
+                <h2 class="public-title" id="collectionTitle"></h2>
+                <dl class="share-meta">
+                    <div><dt>Files</dt><dd id="collectionSummary"></dd></div>
+                    <div><dt>Link expires</dt><dd id="collectionExpiresAt"></dd></div>
+                </dl>
+                <ul class="shared-files" id="sharedFileList"></ul>
             </section>
         </section>
 

@@ -54,6 +54,17 @@ public class LinksPageTests
         """);
 
     [Fact]
+    public Task Collection_links_show_the_collection_and_how_many_files_they_share() => Run(SignedIn("""
+        [{ id: 8, fileId: null, fileName: 'Trip', shareUrl: 'https://public.example/share.html?token=c',
+           createdAt: '2026-12-01T10:00:00Z', expiresAt: '2026-12-31T10:00:00Z', linkType: 'collection',
+           description: null, maxFileCount: null, uploadCount: 0, fileCount: 3 }]
+        """) + $$"""
+        const cells = {{Rows}}[0].querySelectorAll('td').map(td => td.textContent.trim().replace(/\s+/g, ' '));
+        assert.equal(cells[0], 'Trip · 3 files');
+        assert.equal(cells[1], 'Collection');
+        """);
+
+    [Fact]
     public Task Empty_list_shows_empty_state() => Run(SignedIn("[]") + """
         assert.match(element('linksListContainer').textContent, /No active links/);
         """);

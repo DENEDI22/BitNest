@@ -44,6 +44,30 @@ public class SharepointController : ControllerBase
         }
     }
 
+    /// <summary>A download link for the files in a collection, as they are now. Needs the view right on it.</summary>
+    [HttpPost("collection-links")]
+    public async Task<IActionResult> CreateCollectionLink([FromBody] CreateCollectionLinkRequest request)
+    {
+        var userId = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+        if (request.ExpiresAt <= DateTime.UtcNow)
+            return BadRequest(new { message = "Expiry date must be in the future." });
+        if (await collections.GetAsync(request.CollectionId, userId) is not { CanViewDownload: true } collection)
+            return NotFound(new { message = "The collection does not exist." });
+
+        var link = await linkService.CreateCollectionLinkAsync(collection.Id, collection.Name, userId, request.ExpiresAt);
+        if (link == null)
+            return BadRequest(new { code = "empty_collection", message = "The collection is empty: there is nothing to share." });
+
+        return CreatedAtAction(nameof(GetLinks), null, new
+        {
+            id = link.Id,
+            url = link.ShareUrl,
+            expiresAt = link.ExpiresAt,
+            fileCount = link.FileCount
+        });
+    }
+
     [HttpPost("slots")]
     public async Task<IActionResult> CreateUploadSlot([FromBody] CreateUploadSlotRequest request)
     {
@@ -93,7 +117,8 @@ public class SharepointController : ControllerBase
             linkType = l.LinkType,
             description = l.Description,
             maxFileCount = l.MaxFileCount,
-            uploadCount = l.UploadCount
+            uploadCount = l.UploadCount,
+            fileCount = l.FileCount
         }));
     }
 
@@ -108,5 +133,6 @@ public class SharepointController : ControllerBase
 }
 
 public record CreateLinkRequest(int FileId, DateTime ExpiresAt);
+public record CreateCollectionLinkRequest(int CollectionId, DateTime ExpiresAt);
 /// <param name="CollectionIds">Collections that files received through the slot are put into.</param>
 public record CreateUploadSlotRequest(DateTime ExpiresAt, string? Description, int MaxFileCount, int[]? CollectionIds = null);

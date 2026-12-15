@@ -11,8 +11,9 @@ address. Neither PostgreSQL database publishes a host port.
 `BitNest.Sharing` is a separate executable and image. Both services use the single
 PostgreSQL container, but as separate databases with separate roles: `bitnest` owns
 the private database and `sharing` owns the `sharing` database, which contains only
-`Links`, `Incoming`, `RevokedFiles` and EF migration history. The separation is
-logical, enforced by PostgreSQL roles, not by separate servers. The sharing role
+`Links`, `LinkFiles` (the file snapshots of collection links), `Incoming`,
+`RevokedFiles` and EF migration history. The separation is logical, enforced by
+PostgreSQL roles, not by separate servers. The sharing role
 cannot connect to the private database. The sharing service has no reference to the
 private application, user/password/session/grant tables, private database
 credentials, or private storage volume. `BitNest.Sharing.Contracts` contains only
