@@ -56,7 +56,7 @@ public static class BitNestApp
         {
             o.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
             o.ForwardLimit = configuration.GetValue("Network:TrustedProxyHops", 1);
-            o.KnownNetworks.Clear();
+            o.KnownIPNetworks.Clear();
             o.KnownProxies.Clear();
         });
         builder.Services.AddAuthRateLimiter(configuration);

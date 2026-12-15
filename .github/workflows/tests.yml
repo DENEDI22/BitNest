@@ -38,7 +38,7 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 9.0.x
+          dotnet-version: 10.0.x
 
       # The frontend behaviour tests run the production scripts in Node.
       - name: Set up Node.js

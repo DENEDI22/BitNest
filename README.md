@@ -82,14 +82,14 @@ values before running Compose; only the public frontend may be Internet-facing.
 
 ## Tech Stack
 
-- Backend: ASP.NET Core (`net9.0`), EF Core, Npgsql
+- Backend: ASP.NET Core (`net10.0`), EF Core, Npgsql
 - Frontend: Statisches HTML/CSS/JS
 - Datenbank: PostgreSQL
 - Deployment: Docker Compose, GitHub Actions
 
 ## Tests
 
-The test suite requires the .NET 9 SDK, ASP.NET Core 9 runtime, and Node.js 18+ on `PATH`.
+The test suite requires the .NET 10 SDK, ASP.NET Core 10 runtime, and Node.js 18+ on `PATH`.
 Frontend behavior tests execute the production JavaScript with controlled HTTP responses
 and a small DOM test double; they do not replace browser or layout tests.
 
