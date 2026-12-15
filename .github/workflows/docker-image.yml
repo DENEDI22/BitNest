@@ -1,5 +1,7 @@
 name: Docker Image CI
 
+# Pull requests build every image without publishing. A version tag such as v0.0.4 publishes each image as
+# v0.0.4 and latest; a pre-release tag such as v0.1.0-beta publishes only its own version and leaves latest alone.
 on:
   push:
     tags: [ "v*" ]
@@ -14,20 +16,33 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
 
+    # The same build contexts and Dockerfiles as compose.yaml.
+    strategy:
+      matrix:
+        include:
+          - image: bitnest_api
+            context: .
+            dockerfile: BitNest/Dockerfile
+          - image: bitnest_sharing
+            context: .
+            dockerfile: BitNest.Sharing/Dockerfile
+          - image: bitnest_frontend
+            context: ./FrontEnd
+            dockerfile: FrontEnd/Dockerfile
+          - image: bitnest_public_frontend
+            context: ./FrontEnd
+            dockerfile: FrontEnd/Dockerfile.public
+
     steps:
-      # 1. Checkout source code
       - name: Checkout source code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      # 2. Set up Docker Buildx
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
-        
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Log in to Docker Hub
         if: startsWith(github.ref, 'refs/tags/')
         uses: docker/login-action@v3
@@ -35,33 +50,22 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build API (no push)
-        if: github.event_name == 'pull_request'
-        uses: docker/build-push-action@v6
-        with:
-          context: ./BitNest
-          file: ./BitNest/Dockerfile
-          platforms: linux/amd64, linux/arm64
-          push: false
-          target: final
-
-      - name: Build and push API
+      # v0.0.4 -> v0.0.4 and latest; v0.1.0-beta -> v0.1.0-beta only.
+      - name: Work out image tags
         if: startsWith(github.ref, 'refs/tags/')
-        uses: docker/build-push-action@v6
+        id: meta
+        uses: docker/metadata-action@v5
         with:
-          context: ./BitNest
-          file: ./BitNest/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          target: final
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/bitnest_api:latest
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.image }}
+          flavor: latest=auto
+          tags: type=semver,pattern=v{{version}}
 
-      - name: Build and Push Frontend
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Build ${{ matrix.image }}, publish on a version tag
         uses: docker/build-push-action@v6
         with:
-          context: ./FrontEnd
-          file: ./FrontEnd/Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ secrets.DOCKERHUB_USERNAME }}/bitnest_frontend:latest
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

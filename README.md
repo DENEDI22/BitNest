@@ -4,7 +4,7 @@ Eine kleine Selfhosted-Cloud, die Dateien zuverlässig und sicher speichert, zug
 
 ---
 
-## Aktueller Stand: v0.0.3-alpha Auth + Sharepoint ✓
+## Aktueller Stand: v0.0.4 Sammlungen + getrennter Sharing-Dienst ✓
 
 Alle geplanten Features für diesen Milestone sind implementiert.
 
@@ -75,7 +75,7 @@ values before running Compose; only the public frontend may be Internet-facing.
 - **Automatisiertes Deployment:**
   - GitHub Actions CI/CD Pipeline
   - Multi-Platform Support (linux/amd64, linux/arm64)
-  - Push zu Docker Hub
+  - Push aller vier Images zu Docker Hub, getaggt mit der Version (z. B. `v0.0.4`) und `latest`
   - Deploy über `docker-compose up -d`
 
 ---
