@@ -10,7 +10,7 @@
 </head>
 
 <body>
-    <main class="app" role="main">
+    <main class="app files-app" role="main">
         <header class="app-header">
             <div class="brand">
                 <a class="brand-home" href="index.html">
@@ -125,6 +125,7 @@
                         <button class="ghost" id="nextPageButton" onclick="nextPage()" type="button">Next</button>
                     </nav>
                 </section>
+                <aside id="filePreviewPanel" class="preview-panel" aria-label="File preview" hidden></aside>
             </section>
 
             <!-- Access Denied View -->
@@ -157,6 +158,16 @@
                 </section>
             </section>
         </section>
+
+        <dialog id="filePreviewDialog" class="preview-dialog" aria-labelledby="filePreviewTitle">
+            <div id="filePreviewContent" hidden>
+            <div class="preview-header">
+                <h3 id="filePreviewTitle"></h3>
+                <button id="closeFilePreviewBtn" class="ghost" type="button" aria-label="Close preview">Close</button>
+            </div>
+            <div id="filePreviewBody" class="preview-body" aria-live="polite"></div>
+            </div>
+        </dialog>
 
         <!-- Actions for a file or collection: opened by its ⋯ button or a right click -->
         <div class="action-menu view-hidden" id="actionMenu" role="menu"></div>

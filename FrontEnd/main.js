@@ -172,6 +172,7 @@ function setSession(tokens, rememberMe) {
 }
 
 function resetAuthState() {
+    if (previewOpen) closeFilePreview();
     authState.accessToken = "";
     authState.refreshToken = "";
     authState.rememberMe = false;
@@ -495,8 +496,19 @@ async function loadFiles(page) {
         extSpan.className = "file-extension";
         extSpan.textContent = parts.extension;
 
-        fileNameContainer.appendChild(nameSpan);
-        fileNameContainer.appendChild(extSpan);
+        const previewType = getPreviewType(f.FileName);
+        if (previewType) {
+            const previewButton = document.createElement("button");
+            previewButton.type = "button";
+            previewButton.className = "file-preview-trigger";
+            previewButton.title = "Preview file";
+            previewButton.setAttribute("aria-label", `Preview ${f.FileName}`);
+            previewButton.append(nameSpan, extSpan);
+            previewButton.addEventListener("click", () => openFilePreview(f));
+            fileNameContainer.appendChild(previewButton);
+        } else {
+            fileNameContainer.append(nameSpan, extSpan);
+        }
         if (f.IsOwner !== true) {
             const sharedTag = document.createElement("span");
             sharedTag.className = "tag";
@@ -542,6 +554,103 @@ async function loadFiles(page) {
         li.appendChild(fileControls);
         list.appendChild(li);
     });
+}
+
+// Only render known passive image formats. SVG and HTML may contain active content.
+const previewImageTypes = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
+const previewMaxBytes = 20 * 1024 * 1024;
+let previewUrl = null;
+let previewRequest = null;
+let previewTrigger = null;
+let previewOpen = false;
+const desktopPreview = window.matchMedia?.("(min-width: 1100px)");
+
+// Move the same content between the desktop panel and mobile dialog, including on resize.
+function syncFilePreviewLayout() {
+    const showPanel = previewOpen && Boolean(desktopPreview?.matches);
+    document.getElementById("filePreviewPanel").hidden = !showPanel;
+    document.getElementById("filesView").classList.toggle("has-preview", showPanel);
+    if (!previewOpen) return;
+    const dialog = document.getElementById("filePreviewDialog");
+    const content = document.getElementById("filePreviewContent");
+    if (desktopPreview?.matches) {
+        if (dialog.open) dialog.close();
+        document.getElementById("filePreviewPanel").appendChild(content);
+    } else {
+        dialog.appendChild(content);
+        if (!dialog.open) dialog.showModal();
+    }
+}
+
+desktopPreview?.addEventListener("change", syncFilePreviewLayout);
+
+function getPreviewType(name) {
+    const extension = name.split(".").pop().toLowerCase();
+    if (!name.includes(".")) return null;
+    if (extension === "txt" || extension === "md") return "text";
+    return previewImageTypes[extension] || null;
+}
+
+function closeFilePreview() {
+    previewOpen = false;
+    document.getElementById("filePreviewContent").hidden = true;
+    syncFilePreviewLayout();
+    previewRequest?.abort();
+    previewRequest = null;
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    const dialog = document.getElementById("filePreviewDialog");
+    if (dialog.open) dialog.close();
+    document.getElementById("filePreviewBody").replaceChildren();
+    previewTrigger?.focus();
+}
+
+async function openFilePreview(file) {
+    const type = getPreviewType(file.FileName);
+    if (!type) return;
+    previewRequest?.abort();
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = null;
+    const request = new AbortController();
+    previewRequest = request;
+    previewTrigger = document.activeElement;
+    const body = document.getElementById("filePreviewBody");
+    document.getElementById("filePreviewTitle").textContent = file.FileName;
+    body.textContent = "Loading preview…";
+    previewOpen = true;
+    document.getElementById("filePreviewContent").hidden = false;
+    syncFilePreviewLayout();
+    if (file.Size > previewMaxBytes) {
+        body.textContent = "This file is too large to preview (20 MB limit). Download it to view it.";
+        return;
+    }
+    try {
+        const url = `${API_URL}/Storage/download/${file.Id}`;
+        let response = await fetch(url, { headers: authHeaders(), signal: request.signal });
+        if (response.status === 401 && await refreshSession(false))
+            response = await fetch(url, { headers: authHeaders(), signal: request.signal });
+        if (!response.ok) throw new Error("Download failed");
+        const blob = await response.blob();
+        if (request.signal.aborted) return;
+        if (blob.size > previewMaxBytes) {
+            body.textContent = "This file is too large to preview (20 MB limit). Download it to view it.";
+        } else if (type === "text") {
+            const text = await blob.text();
+            if (request.signal.aborted) return;
+            const pre = document.createElement("pre");
+            pre.textContent = text;
+            body.replaceChildren(pre);
+        } else {
+            previewUrl = URL.createObjectURL(new Blob([blob], { type }));
+            const image = document.createElement("img");
+            image.alt = file.FileName;
+            image.onerror = () => { body.textContent = "This image could not be displayed."; };
+            image.src = previewUrl;
+            body.replaceChildren(image);
+        }
+    } catch (error) {
+        if (!request.signal.aborted) body.textContent = "Preview could not be loaded. Please try again.";
+    }
 }
 
 function fileActions(f) {
@@ -1655,3 +1764,14 @@ window.showAccessDeniedView = showAccessDeniedView;
 window.show404View = show404View;
 
 initializeApplication();
+
+const filePreviewDialog = document.getElementById("filePreviewDialog");
+document.getElementById("closeFilePreviewBtn").addEventListener("click", closeFilePreview);
+filePreviewDialog.addEventListener("cancel", event => { event.preventDefault(); closeFilePreview(); });
+filePreviewDialog.addEventListener("click", event => { if (event.target === filePreviewDialog) closeFilePreview(); });
+
+document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && previewOpen && desktopPreview?.matches && !event.defaultPrevented) {
+        closeFilePreview();
+    }
+});
