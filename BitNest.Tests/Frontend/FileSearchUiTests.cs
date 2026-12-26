@@ -217,8 +217,7 @@ public class FileSearchUiTests
     [Fact]
     public Task Type_filter_choices_come_from_the_server_and_combine() => Run("""
         assert.equal(element('typeFilterSummary').textContent, 'All types');
-        element('typeFilter').open = true;
-        element('typeFilter').dispatch('toggle');
+        element('typeToggle').click();
         await tick();
         await respondTo('GET', '/api/files/types', 200, { categories: [
             { type: 'image', extensions: ['png', 'jpg'] }, { type: 'video', extensions: ['mp4'] }, { type: 'other', extensions: [] }] });
@@ -239,10 +238,87 @@ public class FileSearchUiTests
         assert.equal(element('typeFilterSummary').textContent, '2 types');
         assert.equal(window.location.search, '?type=image%2Cvideo');
 
-        // Reopening does not ask again.
-        element('typeFilter').dispatch('toggle');
+        assert.equal(element('typeToggle').getAttribute('aria-label'), 'Filter by type: Images, Videos');
+
+        // Closing and reopening keeps the choice and does not ask again.
+        element('typeToggle').click();
+        element('typeToggle').click();
         await tick();
         assert.equal(pending.length, 0);
+        assert.deepEqual(element('typeFilterOptions').querySelectorAll('input').map(b => b.checked), [true, true, false]);
+        """);
+
+    [Fact]
+    public Task Filters_sit_behind_icons_above_the_files_panel_and_open_one_at_a_time() => Run("""
+        const panels = { searchToggle: 'searchPanel', typeToggle: 'typePanel', dateToggle: 'datePanel', sortToggle: 'sortPanel' };
+        const toolbar = element('fileToolbar');
+        // Outside the files panel, above it.
+        assert.equal(toolbar.closest('.files-card'), null);
+        assert.equal(toolbar.parentElement.querySelector('.files-card').querySelector('#fileList') !== null, true);
+        // Closed by default: no field takes room.
+        for (const [toggle, panel] of Object.entries(panels)) {
+            assert.equal(element(toggle).getAttribute('aria-expanded'), 'false');
+            assert.equal(element(toggle).getAttribute('aria-controls'), panel);
+            assert.equal(hidden(panel), true);
+        }
+        assert.deepEqual(Object.keys(panels).map(t => element(t).getAttribute('aria-label')),
+            ['Search by name', 'Filter by type', 'Filter by upload date', 'Sort']);
+
+        // An icon opens its field and moves focus into it; another icon swaps the field.
+        let focused = null;
+        element('fileSearchInput').focus = () => { focused = 'fileSearchInput'; };
+        element('searchToggle').focus = () => { focused = 'searchToggle'; };
+        element('searchToggle').click();
+        assert.equal(element('searchToggle').getAttribute('aria-expanded'), 'true');
+        assert.equal(hidden('searchPanel'), false);
+        assert.equal(focused, 'fileSearchInput');
+        await search('report');
+        await respond(200, page([1]));
+        element('sortToggle').click();
+        assert.equal(hidden('searchPanel'), true);
+        assert.equal(hidden('sortPanel'), false);
+        assert.equal(element('searchToggle').getAttribute('aria-expanded'), 'false');
+
+        // Closing keeps the value; the icon shows that the search is in use.
+        element('sortToggle').click();
+        assert.equal(hidden('sortPanel'), true);
+        assert.equal(element('fileSearchInput').value, 'report');
+        assert.equal(element('searchToggle').classList.contains('is-active'), true);
+        assert.equal(element('searchToggle').getAttribute('aria-label'), 'Search by name: "report"');
+        assert.equal(element('sortToggle').classList.contains('is-active'), false);
+        assert.equal(hidden('searchSummary'), false, 'the explicit reset stays visible while fields are closed');
+        assert.equal(pending.length, 0, 'opening and closing fields sends nothing');
+
+        // Escape closes the open field and returns focus to its icon.
+        element('searchToggle').click();
+        focused = null;
+        documentEvents.dispatch('keydown', { key: 'Escape' });
+        assert.equal(hidden('searchPanel'), true);
+        assert.equal(element('searchToggle').getAttribute('aria-expanded'), 'false');
+        assert.equal(focused, 'searchToggle');
+
+        // Sort and its direction live in one field; the icon names both.
+        element('sortSelect').value = 'name';
+        element('sortSelect').dispatch('change');
+        await tick();
+        await respond(200, page([1]));
+        element('sortOrderButton').click();
+        await tick();
+        await respond(200, page([1]));
+        assert.equal(element('sortToggle').getAttribute('aria-label'), 'Sort: Name, descending');
+        element('periodSelect').value = 'today';
+        element('periodSelect').dispatch('change');
+        await tick();
+        await respond(200, page([]));
+        assert.equal(element('dateToggle').getAttribute('aria-label'), 'Filter by upload date: Today');
+
+        // Clear filters resets search and filters, not the sort, and unmarks their icons.
+        element('clearFiltersButton').click();
+        await tick();
+        assert.deepEqual(query(pending[0]), { scope: 'unsorted', sort: 'name', order: 'desc' });
+        await respond(200, page([1]));
+        assert.deepEqual(['searchToggle', 'typeToggle', 'dateToggle', 'sortToggle'].map(t => element(t).classList.contains('is-active')),
+            [false, false, false, true]);
         """);
 
     [Theory]
