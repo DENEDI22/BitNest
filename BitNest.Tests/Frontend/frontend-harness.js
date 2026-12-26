@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr']);
 const decodeEntities = s => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) =>
-    ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' })[e]);
+    ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' })[e]);
 const escapeText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const camel = s => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
@@ -196,7 +196,7 @@ const document = {
 const documentEvents = new FakeElement('#document');
 document.addEventListener = (type, fn) => documentEvents.addEventListener(type, fn);
 
-// ─── Browser globals ───────────────────────────────────────────────────────────
+// ─── Browser globals ─────────────────────────────────────────────────────────
 
 const storage = () => {
     const values = new Map();
