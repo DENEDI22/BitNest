@@ -1142,8 +1142,6 @@ function clearListFilters() {
     searchInputVersion++;
     const input = document.getElementById("fileSearchInput");
     if (input) input.value = "";
-    const typeFilter = document.getElementById("typeFilter");
-    if (typeFilter) typeFilter.open = false;
     updateListQuery({ q: "", types: [], from: "", to: "" });
 }
 
@@ -1169,6 +1167,45 @@ function leaveMissingCollection() {
     renderCollections();
     saveListState(true);
     loadCurrentPage();
+}
+
+// The icons above the list and the field each one opens; at most one is open, and closing keeps its value.
+const TOOL_PANELS = { searchToggle: "searchPanel", typeToggle: "typePanel", dateToggle: "datePanel", sortToggle: "sortPanel" };
+const PERIOD_LABELS = { today: "Today", "7d": "Last 7 days", "30d": "Last 30 days" };
+const SORT_LABELS = { uploaded: "Upload date", name: "Name", size: "Size", type: "Type" };
+let openToolPanel = null;
+
+// Opens the field of one icon (toggleId), or closes them all for null.
+function setToolPanel(toggleId, restoreFocus) {
+    const previous = openToolPanel;
+    openToolPanel = toggleId;
+    Object.entries(TOOL_PANELS).forEach(([toggle, panel]) => {
+        document.getElementById(toggle)?.setAttribute("aria-expanded", String(toggle === toggleId));
+        setViewVisible(document.getElementById(panel), toggle === toggleId);
+    });
+    if (toggleId === "typeToggle") loadFileTypes();
+    const panel = toggleId && document.getElementById(TOOL_PANELS[toggleId]);
+    if (panel) (panel.querySelector("select") || panel.querySelector("input"))?.focus();
+    else if (restoreFocus && previous) document.getElementById(previous)?.focus();
+}
+
+// Each icon is marked while its filter or sort is in use, and says so in its name.
+function renderToolIcons() {
+    const period = periodOf(listQuery.from, listQuery.to);
+    const states = {
+        searchToggle: ["Search by name", listQuery.q && `"${listQuery.q}"`],
+        typeToggle: ["Filter by type", listQuery.types.map(typeLabel).join(", ")],
+        dateToggle: ["Filter by upload date", period && (PERIOD_LABELS[period] || `${listQuery.from || "…"} to ${listQuery.to || "…"}`)],
+        sortToggle: ["Sort", listQuery.sort && `${SORT_LABELS[listQuery.sort]}, ${effectiveOrder() === "asc" ? "ascending" : "descending"}`]
+    };
+    Object.entries(states).forEach(([id, [name, detail]]) => {
+        const toggle = document.getElementById(id);
+        if (!toggle) return;
+        toggle.classList.toggle("is-active", Boolean(detail));
+        const label = detail ? `${name}: ${detail}` : name;
+        toggle.setAttribute("aria-label", label);
+        toggle.title = label;
+    });
 }
 
 function typeLabel(type) {
@@ -1204,6 +1241,7 @@ function renderListControls() {
         orderButton.setAttribute("aria-label", label);
         orderButton.title = label;
     }
+    renderToolIcons();
     renderSearchSummary();
 }
 
@@ -1274,14 +1312,13 @@ function setupListControls() {
         updateListQuery({ q: normalizeSearch(input.value) });
     });
 
-    const typeFilter = document.getElementById("typeFilter");
-    typeFilter?.addEventListener("toggle", () => { if (typeFilter.open) loadFileTypes(); });
-    // The type list closes on a click outside it or on Escape, like the action menus.
-    document.addEventListener("click", e => {
-        if (typeFilter?.open && !typeFilter.contains(e.target)) typeFilter.open = false;
-    });
+    Object.keys(TOOL_PANELS).forEach(id => document.getElementById(id)?.addEventListener("click", () =>
+        setToolPanel(openToolPanel === id ? null : id, true)));
+    // Escape closes the open field and returns to its icon; an open action menu takes Escape first.
     document.addEventListener("keydown", e => {
-        if (e.key === "Escape" && typeFilter?.open) { typeFilter.open = false; typeFilter.querySelector("summary")?.focus(); }
+        if (e.key !== "Escape" || !openToolPanel || e.defaultPrevented || menuIsOpen()) return;
+        e.preventDefault();
+        setToolPanel(null, true);
     });
 
     document.getElementById("periodSelect")?.addEventListener("change", e => {
