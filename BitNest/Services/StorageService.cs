@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Text.Json;
 using BitNest.Data;
 using BitNest.DTOs;
@@ -118,7 +119,8 @@ public class StorageService
                 ContentHash = contentHash,
                 IsUploaded = true,
                 OwnerUserId = ownerUserId,
-                IncomingUploadId = incomingUploadId
+                IncomingUploadId = incomingUploadId,
+                UploadedAt = DateTime.UtcNow
             };
             foreach (var collectionId in (collectionIds ?? []).Distinct())
                 metadata.Collections.Add(new CollectionFile { CollectionId = collectionId, AddedByUserId = ownerUserId });
@@ -204,18 +206,106 @@ public class StorageService
     {
         var query = ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanView(currentUserId));
         if (collectionId is { } id) query = query.Where(x => x.Collections.Any(cf => cf.CollectionId == id));
-        if (unsorted)
-            query = query.Where(x => x.OwnerUserId == currentUserId && !x.Collections.Any(cf =>
-                cf.Collection.CreatedByUserId == currentUserId ||
-                cf.Collection.Permissions.Any(p => p.UserId == currentUserId && p.CanViewDownload)));
-        var canDelete = AccessRules.CanDelete(currentUserId);
-        var page = await query
-            .OrderBy(x => x.Id)
-            .Skip((pageNumber - 1) * 50)
-            .Take(50)
+        if (unsorted) query = query.Where(IsUnsorted(currentUserId));
+        var page = await ProjectAsync(query, query.OrderBy(x => x.Id).Skip((pageNumber - 1) * 50).Take(50), currentUserId);
+        return page.Select(x => new FileMetadataDTO
+        {
+            Id = x.Id,
+            FileName = x.Name,
+            Size = x.Size,
+            IsOwner = x.IsOwner,
+            CanDelete = x.CanDelete,
+            Collections = x.Collections
+        }).ToList();
+    }
+
+    /// <summary>The user's own files that are in no collection they can open: the main page without a search.</summary>
+    private static Expression<Func<FileMetadata, bool>> IsUnsorted(int userId) =>
+        x => x.OwnerUserId == userId && !x.Collections.Any(cf =>
+            cf.Collection.CreatedByUserId == userId ||
+            cf.Collection.Permissions.Any(p => p.UserId == userId && p.CanViewDownload));
+
+    /// <summary>
+    /// A page of GET /api/files (bitnest-files-api-v1-contract). Scope, search, filters, order and cursor all
+    /// narrow one query that starts from what the user may view, so none of them can reach other files. The
+    /// caller has checked that a requested collection exists and the user may open it.
+    /// </summary>
+    public async Task<FileListPageDto> SearchFilesAsync(FileListQuery request, int currentUserId)
+    {
+        var query = ctx.Files.Where(AccessRules.IsLive).Where(AccessRules.CanView(currentUserId));
+        switch (request.Scope)
+        {
+            case FileListScope.Unsorted:
+                query = query.Where(IsUnsorted(currentUserId));
+                break;
+            case FileListScope.Collection:
+                var collectionId = request.CollectionId!.Value;
+                query = query.Where(x => x.Collections.Any(cf => cf.CollectionId == collectionId));
+                break;
+        }
+        foreach (var token in request.SearchTokens)
+        {
+            var pattern = "%" + EscapeLike(token) + "%";
+            query = query.Where(x => EF.Functions.ILike(x.Name, pattern, "\\"));
+        }
+        if (request.Types.Count > 0) query = query.Where(FileTypes.IsAnyOf(request.Types));
+        if (request.Extensions.Count > 0) query = query.Where(FileTypes.HasExtension(request.Extensions.ToArray()));
+        // Files without an upload time never match a date filter.
+        if (request.UploadedFrom is { } from) query = query.Where(x => x.UploadedAt >= from);
+        if (request.UploadedTo is { } to) query = query.Where(x => x.UploadedAt < to);
+
+        var page = request.After is { } after ? query.Where(FileListOrder.After(after)) : query;
+        var rows = await ProjectAsync(query,
+            FileListOrder.Apply(page, request.Sort, request.Descending).Take(request.Limit + 1), currentUserId);
+
+        var hasMore = rows.Count > request.Limit;
+        if (hasMore) rows.RemoveAt(rows.Count - 1);
+        string? nextCursor = null;
+        if (hasMore)
+        {
+            var last = rows[^1];
+            nextCursor = new FileListCursor
+            {
+                Sort = request.Sort,
+                Descending = request.Descending,
+                Fingerprint = request.Fingerprint(),
+                Id = last.Id,
+                UploadedAtMicros = last.UploadedAt is { } uploadedAt ? FileListCursor.ToMicros(uploadedAt) : null,
+                LowerName = last.LowerName,
+                Size = last.Size,
+                Rank = FileTypes.RankOf(last.ExtNorm),
+                ExtNorm = last.ExtNorm
+            }.Encode();
+        }
+
+        return new FileListPageDto(rows.Select(x => new FileListItemDto(x.Id, x.Name, x.ExtNorm,
+                FileTypes.TypeOf(x.ExtNorm), x.Size, x.UploadedAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+                x.IsOwner, x.CanDelete, x.Collections)).ToList(),
+            nextCursor, hasMore);
+    }
+
+    /// <summary>Makes a search word match literally in ILIKE with \ as the escape character.</summary>
+    private static string EscapeLike(string value) =>
+        value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");
+
+    /// <summary>One file of a listing with what the current user may do with it.</summary>
+    private sealed record ListedFile(int Id, string Name, string LowerName, string ExtNorm, long Size,
+        DateTime? UploadedAt, bool IsOwner, bool CanDelete, List<FileCollectionDTO> Collections);
+
+    /// <summary>
+    /// Loads the files of <paramref name="page"/> in its order, with the collections the user knows of and the
+    /// flags of docs/collections.md. <paramref name="visible"/> is the query the page was taken from.
+    /// </summary>
+    private async Task<List<ListedFile>> ProjectAsync(IQueryable<FileMetadata> visible, IQueryable<FileMetadata> page,
+        int currentUserId)
+    {
+        var rows = await page
             .Select(x => new
             {
-                x.Id, x.Name, x.Size, x.OwnerUserId,
+                x.Id, x.Name, x.Size, x.OwnerUserId, x.UploadedAt,
+                // The same expressions as FileTypes.ExtNorm and the sort keys, so cursors hold the database's values.
+                LowerName = x.Name.ToLower(),
+                ExtNorm = x.Extention.TrimStart('.').ToLower(),
                 Collections = x.Collections
                     .Where(cf => x.OwnerUserId == currentUserId || cf.Collection.CreatedByUserId == currentUserId
                                  || cf.Collection.Permissions.Any(p => p.UserId == currentUserId))
@@ -229,26 +319,20 @@ public class StorageService
                     .ToList()
             })
             .ToListAsync();
-        var pageIds = page.Select(p => p.Id).ToList();
-        var deletable = await query.Where(canDelete).Where(x => pageIds.Contains(x.Id))
+        var pageIds = rows.Select(p => p.Id).ToList();
+        var deletable = await visible.Where(AccessRules.CanDelete(currentUserId)).Where(x => pageIds.Contains(x.Id))
             .Select(x => x.Id).ToListAsync();
 
-        return page.Select(x => new FileMetadataDTO
-        {
-            Id = x.Id,
-            FileName = x.Name,
-            Size = x.Size,
-            IsOwner = x.OwnerUserId == currentUserId,
-            CanDelete = deletable.Contains(x.Id),
-            Collections = x.Collections.OrderBy(c => c.Name).ThenBy(c => c.CollectionId).Select(c => new FileCollectionDTO
+        return rows.Select(x => new ListedFile(x.Id, x.Name, x.LowerName, x.ExtNorm, x.Size, x.UploadedAt,
+            x.OwnerUserId == currentUserId, deletable.Contains(x.Id),
+            x.Collections.OrderBy(c => c.Name).ThenBy(c => c.CollectionId).Select(c => new FileCollectionDTO
             {
                 Id = c.CollectionId,
                 Name = c.Name,
                 CanOpen = c.IsCreator || c.Permission?.CanViewDownload == true,
                 // The uploader may always take their own file out of a collection, even one they cannot open.
                 CanUnlink = c.IsCreator || c.Permission?.CanRemove == true || x.OwnerUserId == currentUserId
-            }).ToList()
-        }).ToList();
+            }).ToList())).ToList();
     }
 
     public async Task<string> GetFilesAsJsonAsync(int pageNumber, int currentUserId, int? collectionId = null,
