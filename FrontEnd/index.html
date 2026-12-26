@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>BitNest Cloud</title>
-    <script src="main.js?v=20261208.4" defer></script>
-    <link rel="stylesheet" href="style.css?v=20261208.4">
+    <script src="main.js?v=20261226.2" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261226.2">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -70,61 +70,123 @@
                     <ul class="collection-list" id="collectionBar"></ul>
                 </nav>
 
-                <section class="card files-card" aria-label="Files">
-                    <div class="files-header">
-                        <h2>Files</h2>
-                        <div class="storage" aria-live="polite">
-                            <p class="storage-usage" id="storageUsage"></p>
-                            <div class="meter view-hidden" id="storageMeter" role="presentation">
-                                <span class="meter-fill" id="storageMeterFill"></span>
+                <div class="files-main">
+                    <!-- Search, filters and sort: a row of icons above the files panel; each opens its field below the row.
+                         Searching on the main page covers every file the user can open; inside a collection, only that collection. -->
+                    <div class="file-toolbar" id="fileToolbar" role="search" aria-label="Search and filter files">
+                        <div class="toolbar-row">
+                            <div class="toolbar-icons" role="toolbar" aria-label="Search, filter and sort">
+                                <button class="tool-btn" id="searchToggle" type="button" aria-expanded="false" aria-controls="searchPanel" aria-label="Search by name" title="Search by name">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+                                </button>
+                                <button class="tool-btn" id="typeToggle" type="button" aria-expanded="false" aria-controls="typePanel" aria-label="Filter by type" title="Filter by type">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.75h5.5L13 5.25v9H4zM9.5 1.75v3.5H13" /></svg>
+                                </button>
+                                <button class="tool-btn" id="dateToggle" type="button" aria-expanded="false" aria-controls="datePanel" aria-label="Filter by upload date" title="Filter by upload date">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 2v3M10.5 2v3" /></svg>
+                                </button>
+                                <button class="tool-btn" id="sortToggle" type="button" aria-expanded="false" aria-controls="sortPanel" aria-label="Sort" title="Sort">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 2.5v11M2.5 11 5 13.5 7.5 11M11 13.5v-11M8.5 5 11 2.5 13.5 5" /></svg>
+                                </button>
+                            </div>
+                            <div class="search-summary view-hidden" id="searchSummary" aria-live="polite">
+                                <span id="searchSummaryText"></span>
+                                <button class="ghost" id="clearFiltersButton" type="button">Clear filters</button>
                             </div>
                         </div>
-                    </div>
-
-                    <div class="collection-header view-hidden" id="collectionHeader">
-                        <div>
-                            <h3 id="collectionTitle"></h3>
-                            <p class="muted" id="collectionMeta"></p>
+                        <div class="tool-panel view-hidden" id="searchPanel">
+                            <input type="search" id="fileSearchInput" class="toolbar-search" placeholder="Search by name" aria-label="Search files by name" maxlength="200" autocomplete="off" spellcheck="false">
                         </div>
-                        <div class="collection-header-actions">
-                            <button class="icon-btn" id="collectionDownloadLinkButton" type="button" aria-label="Create a public download link" title="Public download link">
-                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5M4.75 7 8 10.25 11.25 7M3 13.5h10" /></svg>
-                            </button>
-                            <button class="icon-btn" id="collectionUploadLinkButton" type="button" aria-label="Create a public upload link" title="Public upload link">
-                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5V3M4.75 6 8 2.75 11.25 6M3 13.5h10" /></svg>
-                            </button>
-                            <button class="icon-btn menu-trigger" id="collectionMenuButton" type="button" aria-label="Collection actions" aria-haspopup="menu" aria-expanded="false">
-                                <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6" /><circle cx="8" cy="8" r="1.6" /><circle cx="13" cy="8" r="1.6" /></svg>
-                            </button>
+                        <div class="tool-panel view-hidden" id="typePanel" role="group" aria-labelledby="typeFilterSummary">
+                            <span class="tool-panel-title" id="typeFilterSummary">All types</span>
+                            <div class="type-options" id="typeFilterOptions"></div>
                         </div>
-                    </div>
-
-                    <label class="upload-row drop-zone" for="fileInput" id="dropZone">
-                        <input type="file" id="fileInput" class="file-input-hidden">
-                        <span class="file-picker-title">Drop a file here or choose one</span>
-                        <span class="file-picker-hint" id="uploadLimitHint">Any file size</span>
-                        <span class="file-picker-remove" id="dropZoneRemoveText">Remove from collection</span>
-                    </label>
-
-                    <div class="upload-status">
-                        <div class="upload-progress hidden" id="uploadProgress">
-                            <div class="upload-progress-bar-wrap">
-                                <div class="upload-progress-bar" id="uploadProgressBar"></div>
+                        <div class="tool-panel view-hidden" id="datePanel">
+                            <select id="periodSelect" aria-label="Uploaded">
+                                <option value="">Any time</option>
+                                <option value="today">Today</option>
+                                <option value="7d">Last 7 days</option>
+                                <option value="30d">Last 30 days</option>
+                                <option value="custom">Custom range</option>
+                            </select>
+                            <div class="date-range view-hidden" id="customRange">
+                                <label class="date-field"><span>From</span><input type="date" id="fromDateInput"></label>
+                                <label class="date-field"><span>To</span><input type="date" id="toDateInput"></label>
                             </div>
-                            <span class="upload-progress-text" id="uploadProgressText">Uploading...</span>
                         </div>
-                        <div class="loader" id="uploadIndicator" role="status" aria-live="polite" aria-label="Uploading"></div>
+                        <div class="tool-panel view-hidden" id="sortPanel">
+                            <select id="sortSelect" aria-label="Sort by">
+                                <option value="">Default order</option>
+                                <option value="uploaded">Upload date</option>
+                                <option value="name">Name</option>
+                                <option value="size">Size</option>
+                                <option value="type">Type</option>
+                            </select>
+                            <button class="tool-btn" id="sortOrderButton" type="button" aria-label="Sort direction" title="Sort direction" disabled>
+                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M4.5 10 8 13.5 11.5 10" /></svg>
+                            </button>
+                        </div>
                     </div>
 
-                    <ul id="fileList" aria-live="polite"></ul>
-                    <p class="empty-state view-hidden" id="filesEmpty">No files here yet. Drop one above to upload it.</p>
+                    <section class="card files-card" aria-label="Files">
+                        <div class="files-header">
+                            <h2>Files</h2>
+                            <div class="storage" aria-live="polite">
+                                <p class="storage-usage" id="storageUsage"></p>
+                                <div class="meter view-hidden" id="storageMeter" role="presentation">
+                                    <span class="meter-fill" id="storageMeterFill"></span>
+                                </div>
+                            </div>
+                        </div>
 
-                    <nav class="pager" aria-label="Pages">
-                        <button class="ghost" id="prevPageButton" onclick="prevPage()" type="button" disabled>Previous</button>
-                        <span class="page-indicator" id="pageIndicator">Page 1</span>
-                        <button class="ghost" id="nextPageButton" onclick="nextPage()" type="button">Next</button>
-                    </nav>
-                </section>
+                        <div class="collection-header view-hidden" id="collectionHeader">
+                            <div>
+                                <h3 id="collectionTitle"></h3>
+                                <p class="muted" id="collectionMeta"></p>
+                            </div>
+                            <div class="collection-header-actions">
+                                <button class="icon-btn" id="collectionDownloadLinkButton" type="button" aria-label="Create a public download link" title="Public download link">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5M4.75 7 8 10.25 11.25 7M3 13.5h10" /></svg>
+                                </button>
+                                <button class="icon-btn" id="collectionUploadLinkButton" type="button" aria-label="Create a public upload link" title="Public upload link">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5V3M4.75 6 8 2.75 11.25 6M3 13.5h10" /></svg>
+                                </button>
+                                <button class="icon-btn menu-trigger" id="collectionMenuButton" type="button" aria-label="Collection actions" aria-haspopup="menu" aria-expanded="false">
+                                    <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3" cy="8" r="1.6" /><circle cx="8" cy="8" r="1.6" /><circle cx="13" cy="8" r="1.6" /></svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <label class="upload-row drop-zone" for="fileInput" id="dropZone">
+                            <input type="file" id="fileInput" class="file-input-hidden">
+                            <span class="file-picker-title">Drop a file here or choose one</span>
+                            <span class="file-picker-hint" id="uploadLimitHint">Any file size</span>
+                            <span class="file-picker-remove" id="dropZoneRemoveText">Remove from collection</span>
+                        </label>
+
+                        <div class="upload-status">
+                            <div class="upload-progress hidden" id="uploadProgress">
+                                <div class="upload-progress-bar-wrap">
+                                    <div class="upload-progress-bar" id="uploadProgressBar"></div>
+                                </div>
+                                <span class="upload-progress-text" id="uploadProgressText">Uploading...</span>
+                            </div>
+                            <div class="loader" id="uploadIndicator" role="status" aria-live="polite" aria-label="Uploading"></div>
+                        </div>
+
+                        <ul id="fileList" aria-live="polite"></ul>
+                        <p class="empty-state view-hidden" id="filesEmpty">No files here yet. Drop one above to upload it.</p>
+
+                        <nav class="pager" aria-label="Pages">
+                            <button class="ghost" id="prevPageButton" onclick="prevPage()" type="button" disabled>Previous</button>
+                            <span class="page-indicator" id="pageIndicator">Page 1</span>
+                            <button class="ghost" id="nextPageButton" onclick="nextPage()" type="button">Next</button>
+                        </nav>
+                        <div class="load-more view-hidden" id="loadMoreRow">
+                            <button class="ghost" id="loadMoreButton" type="button">Load more</button>
+                        </div>
+                    </section>
+                </div>
                 <aside id="filePreviewPanel" class="preview-panel" aria-label="File preview" hidden></aside>
             </section>
 
