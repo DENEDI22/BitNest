@@ -4,8 +4,8 @@
 <head>
     <meta charset="utf-8">
     <title>BitNest Cloud</title>
-    <script src="main.js?v=20261208.4" defer></script>
-    <link rel="stylesheet" href="style.css?v=20261208.4">
+    <script src="main.js?v=20261226.1" defer></script>
+    <link rel="stylesheet" href="style.css?v=20261226.1">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 </head>
 
@@ -116,6 +116,42 @@
                         <div class="loader" id="uploadIndicator" role="status" aria-live="polite" aria-label="Uploading"></div>
                     </div>
 
+                    <!-- Search, filters and sort. Searching on the main page covers every file the user can open; inside a collection, only that collection. -->
+                    <div class="file-toolbar" id="fileToolbar" role="search" aria-label="Search and filter files">
+                        <input type="search" id="fileSearchInput" class="toolbar-search" placeholder="Search by name" aria-label="Search files by name" maxlength="200" autocomplete="off" spellcheck="false">
+                        <details class="type-filter" id="typeFilter">
+                            <summary id="typeFilterSummary">All types</summary>
+                            <div class="type-filter-panel" id="typeFilterOptions" role="group" aria-label="File types"></div>
+                        </details>
+                        <select id="periodSelect" aria-label="Uploaded">
+                            <option value="">Any time</option>
+                            <option value="today">Today</option>
+                            <option value="7d">Last 7 days</option>
+                            <option value="30d">Last 30 days</option>
+                            <option value="custom">Custom range</option>
+                        </select>
+                        <div class="sort-control">
+                            <select id="sortSelect" aria-label="Sort by">
+                                <option value="">Default order</option>
+                                <option value="uploaded">Upload date</option>
+                                <option value="name">Name</option>
+                                <option value="size">Size</option>
+                                <option value="type">Type</option>
+                            </select>
+                            <button class="icon-btn" id="sortOrderButton" type="button" aria-label="Sort direction" title="Sort direction" disabled>
+                                <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v11M4.5 10 8 13.5 11.5 10" /></svg>
+                            </button>
+                        </div>
+                        <div class="date-range view-hidden" id="customRange">
+                            <label class="date-field"><span>From</span><input type="date" id="fromDateInput"></label>
+                            <label class="date-field"><span>To</span><input type="date" id="toDateInput"></label>
+                        </div>
+                    </div>
+                    <div class="search-summary view-hidden" id="searchSummary" aria-live="polite">
+                        <span id="searchSummaryText"></span>
+                        <button class="ghost" id="clearFiltersButton" type="button">Clear filters</button>
+                    </div>
+
                     <ul id="fileList" aria-live="polite"></ul>
                     <p class="empty-state view-hidden" id="filesEmpty">No files here yet. Drop one above to upload it.</p>
 
@@ -124,6 +160,9 @@
                         <span class="page-indicator" id="pageIndicator">Page 1</span>
                         <button class="ghost" id="nextPageButton" onclick="nextPage()" type="button">Next</button>
                     </nav>
+                    <div class="load-more view-hidden" id="loadMoreRow">
+                        <button class="ghost" id="loadMoreButton" type="button">Load more</button>
+                    </div>
                 </section>
                 <aside id="filePreviewPanel" class="preview-panel" aria-label="File preview" hidden></aside>
             </section>
