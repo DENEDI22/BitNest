@@ -13,7 +13,7 @@ const assert = require('node:assert/strict');
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'wbr']);
 const decodeEntities = s => s.replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_, e) =>
-    ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' })[e]);
+    ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", nbsp: ' ' })[e]);
 const escapeText = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const camel = s => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 
@@ -71,6 +71,7 @@ class FakeElement {
         if (name.startsWith('data-')) this.dataset[camel(name.slice(5))] = String(value);
     }
 
+    get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
     get children() { return this.childNodes.filter(n => n.nodeType === 1); }
     get textContent() { return this.childNodes.map(n => n.textContent).join(''); }
     set textContent(v) { this.replaceChildren(new TextNode(String(v ?? ''))); }
@@ -195,18 +196,35 @@ const document = {
 const documentEvents = new FakeElement('#document');
 document.addEventListener = (type, fn) => documentEvents.addEventListener(type, fn);
 
-// ─── Browser globals ─────────────────────────────────────────────────────────
+// ─── Browser globals ───────────────────────────────────────────────────────────
 
 const storage = () => {
     const values = new Map();
     return { getItem: k => values.get(k) ?? null,
         setItem: (k, v) => values.set(k, String(v)), removeItem: k => values.delete(k) };
 };
+// Window-level listeners; tests fire them with windowEvents.dispatch('popstate').
+const windowEvents = new FakeElement('#window');
 const window = {
-    location: { origin: 'http://localhost:3000', href: '', search: options.search || '' },
+    location: { origin: 'http://localhost:3000', pathname: '/index.html', href: '', search: options.search || '' },
     localStorage: storage(), sessionStorage: storage(),
     innerWidth: 1280, innerHeight: 800,
-    addEventListener() {}
+    addEventListener: (type, fn) => windowEvents.addEventListener(type, fn)
+};
+// Session history: pushState/replaceState update location.search; goBack() pops an entry and fires popstate.
+const historyEntries = [window.location.search];
+const history = {
+    pushState(state, title, url) { historyEntries.push(history.resolve(url)); window.location.search = historyEntries.at(-1); },
+    replaceState(state, title, url) { historyEntries[historyEntries.length - 1] = history.resolve(url); window.location.search = historyEntries.at(-1); },
+    resolve: url => new URL(url, window.location.origin + window.location.pathname).search
+};
+window.history = history;
+const goBack = async () => {
+    assert.ok(historyEntries.length > 1, 'Nothing to go back to');
+    historyEntries.pop();
+    window.location.search = historyEntries.at(-1);
+    windowEvents.dispatch('popstate');
+    await tick();
 };
 if (options.persistedSession) window.localStorage.setItem('bitnest.refresh.local', 'saved-refresh');
 
@@ -250,6 +268,14 @@ const respond = async (status, body) => {
         json: async () => { if (body === undefined) throw new SyntaxError('No JSON body'); return body; } });
     await tick();
 };
+// Answers a later unanswered fetch first (index into pending), to model responses arriving out of order.
+const respondAt = async (index, status, body) => {
+    assert.ok(pending[index], 'Expected HTTP request #' + index);
+    pending.splice(index, 1)[0].resolve({ status, ok: status >= 200 && status < 300, json: async () => body });
+    await tick();
+};
+// The query of a request as a plain object.
+const query = request => Object.fromEntries(new URLSearchParams(request.search));
 // Fails the oldest unanswered fetch the way a network error does.
 const failRequest = async () => {
     assert.ok(pending.length, 'Expected an HTTP request');
