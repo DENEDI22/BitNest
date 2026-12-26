@@ -171,12 +171,12 @@ public class FilesApiPostgresTests
         Assert.Equal(["back\\slash.txt"], await Find("\\"));
         Assert.Equal(["back\\slash.txt"], await Find("k\\s"));
         Assert.Equal(["Bericht_Q4.pdf"], await Find("bericht q4"));
-        Assert.Equal(["Bericht_Q4.pdf"], await Find("  q4   BERICHT "));
+        Assert.Equal(["Bericht_Q4.pdf"], await Find("  q4" + (char)0xA0 + "  BERICHT "));
         Assert.Equal(["Bericht_Q3.pdf", "Bericht_Q4.pdf", "bericht.pdf", "x.pdf"], await Find("pdf"));
         Assert.Equal(["Mixed Case Name.DOCX"], await Find("case name.docx"));
         Assert.Empty(await Find("bericht q5"));
         // NFC: a decomposed query finds the composed name.
-        Assert.Equal(["Über.txt"], await Find("Über"));
+        Assert.Equal(["Über.txt"], await Find("U" + (char)0x308 + "ber"));
 
         var all = await AllIdsAsync(client, "scope=all");
         Assert.Equal(names.Length, all.Count);
