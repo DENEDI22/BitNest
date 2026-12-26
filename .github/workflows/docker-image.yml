@@ -1,7 +1,8 @@
 name: Docker Image CI
 
-# Pull requests build every image without publishing. A version tag such as v0.0.4 publishes each image as
-# v0.0.4 and latest; a pre-release tag such as v0.1.0-beta publishes only its own version and leaves latest alone.
+# Pull requests build every image without publishing and without running the tests. A version tag such as v0.0.4
+# runs the tests once, then publishes each image as v0.0.4 and latest; a pre-release tag such as v0.1.0-beta
+# publishes only its own version and leaves latest alone. A failed test run publishes nothing.
 on:
   push:
     tags: [ "v*" ]
@@ -9,11 +10,15 @@ on:
     branches: [ "master" ]
 
 jobs:
+  # Only a version tag tests its revision, once, before anything is published.
   test:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/tests.yml
 
+  # A version tag publishes only after the tests pass; a pull request builds with the tests skipped.
   build:
     needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || (github.event_name == 'pull_request' && needs.test.result == 'skipped')) }}
     runs-on: ubuntu-latest
 
     # The same build contexts and Dockerfiles as compose.yaml.
