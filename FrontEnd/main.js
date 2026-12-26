@@ -340,7 +340,10 @@ function isValidAuthForm() {
     return true;
 }
 
-function loadCurrentPage() { loadFiles(currentPage); }
+function loadCurrentPage() {
+    if (listUsesFilesApi()) loadFileResults();
+    else loadFiles(currentPage);
+}
 
 // After anything that changes files or collections: the page, the storage meter and the collection counts.
 function reloadAll() {
@@ -433,30 +436,33 @@ function splitFileName(fileName) {
     return { name: fileName.substring(0, lastDot), extension: fileName.substring(lastDot) };
 }
 
+// The plain list: GET /Storage/{page} with the pager. Searching, filtering or choosing a sort uses
+// loadFileResults() instead (see listUsesFilesApi()).
 async function loadFiles(page) {
     const list = document.getElementById("fileList");
     if (!list) return;
+    const request = startListRequest();
     list.innerHTML = "";
     renderPager(page, null);
+    renderLoadMore(false);
 
     // Without a collection open, the main page lists Unsorted: the user's files in no collection they can open.
     const url = `${API_URL}/Storage/${page}` + (activeCollectionId === null ? "?unsorted=true" : `?collectionId=${activeCollectionId}`);
-    const response = await fetch(url, { method: "GET", headers: authHeaders() });
+    const response = await fetch(url, { method: "GET", headers: authHeaders(), signal: request.signal });
+    if (request.signal.aborted) return;
 
     let data;
     if (response.status === 404 && activeCollectionId !== null) {
         // The collection was deleted or access to it was revoked: fall back to Unsorted.
-        activeCollectionId = null;
-        currentPage = 1;
-        renderCollections();
-        loadFiles(1);
+        leaveMissingCollection();
         return;
     }
     if (response.status === 401) {
         const refreshed = await refreshSession(false);
         if (!refreshed) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
         // Retry with new token
-        const retry = await fetch(url, { method: "GET", headers: authHeaders() });
+        const retry = await fetch(url, { method: "GET", headers: authHeaders(), signal: request.signal });
+        if (request.signal.aborted) return;
         if (retry.status === 401) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
         if (!retry.ok) return;
         data = await readJsonSafe(retry);
@@ -466,94 +472,124 @@ async function loadFiles(page) {
         data = await readJsonSafe(response);
         if (!Array.isArray(data)) return;
     }
+    if (request.signal.aborted) return;
 
     renderPager(page, data.length);
     const empty = document.getElementById("filesEmpty");
     if (empty) {
-        const canUpload = activeCollectionId === null || activeCollection()?.canAdd === true;
-        empty.textContent = page > 1 ? "No more files."
-            : activeCollectionId === null ? "No unsorted files. Drop one above to upload it."
-            : canUpload ? "This collection is empty. Drop a file above, or drag one here from Unsorted."
-            : "This collection is empty.";
+        empty.textContent = page > 1 ? "No more files." : emptyListText();
         setViewVisible(empty, data.length === 0);
     }
 
-    data.forEach(f => {
-        const li = document.createElement("li");
-        const parts = splitFileName(f.FileName);
+    data.forEach(f => list.appendChild(renderFileRow(f, false)));
+}
 
-        const fileInfo = document.createElement("div");
-        fileInfo.className = "file-info";
+// What an empty list says when nothing is searched or filtered.
+function emptyListText() {
+    const canUpload = activeCollectionId === null || activeCollection()?.canAdd === true;
+    return activeCollectionId === null ? "No unsorted files. Drop one above to upload it."
+        : canUpload ? "This collection is empty. Drop a file above, or drag one here from Unsorted."
+        : "This collection is empty.";
+}
 
-        const fileNameContainer = document.createElement("div");
-        fileNameContainer.className = "file-name-container";
+// One file row. Rows from GET /api/files also show the upload date (withDate).
+function renderFileRow(f, withDate) {
+    const li = document.createElement("li");
+    const parts = splitFileName(f.FileName);
 
-        const nameSpan = document.createElement("span");
-        nameSpan.className = "file-name";
-        nameSpan.textContent = parts.name;
+    const fileInfo = document.createElement("div");
+    fileInfo.className = "file-info";
 
-        const extSpan = document.createElement("span");
-        extSpan.className = "file-extension";
-        extSpan.textContent = parts.extension;
+    const fileNameContainer = document.createElement("div");
+    fileNameContainer.className = "file-name-container";
 
-        const previewType = getPreviewType(f.FileName);
-        if (previewType) {
-            const previewButton = document.createElement("button");
-            previewButton.type = "button";
-            previewButton.className = "file-preview-trigger";
-            previewButton.title = "Preview file";
-            previewButton.setAttribute("aria-label", `Preview ${f.FileName}`);
-            previewButton.append(nameSpan, extSpan);
-            previewButton.addEventListener("click", () => openFilePreview(f));
-            fileNameContainer.appendChild(previewButton);
-        } else {
-            fileNameContainer.append(nameSpan, extSpan);
-        }
-        if (f.IsOwner !== true) {
-            const sharedTag = document.createElement("span");
-            sharedTag.className = "tag";
-            sharedTag.textContent = "Shared with you";
-            fileNameContainer.appendChild(sharedTag);
-        }
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "file-name";
+    nameSpan.textContent = parts.name;
 
-        const sizeSpan = document.createElement("span");
-        sizeSpan.className = "file-size";
-        sizeSpan.textContent = formatFileSize(f.Size);
+    const extSpan = document.createElement("span");
+    extSpan.className = "file-extension";
+    extSpan.textContent = parts.extension;
 
-        fileInfo.appendChild(fileNameContainer);
+    const previewType = getPreviewType(f.FileName);
+    if (previewType) {
+        const previewButton = document.createElement("button");
+        previewButton.type = "button";
+        previewButton.className = "file-preview-trigger";
+        previewButton.title = "Preview file";
+        previewButton.setAttribute("aria-label", `Preview ${f.FileName}`);
+        previewButton.append(nameSpan, extSpan);
+        previewButton.addEventListener("click", () => openFilePreview(f));
+        fileNameContainer.appendChild(previewButton);
+    } else {
+        fileNameContainer.append(nameSpan, extSpan);
+    }
+    if (f.IsOwner !== true) {
+        const sharedTag = document.createElement("span");
+        sharedTag.className = "tag";
+        sharedTag.textContent = "Shared with you";
+        fileNameContainer.appendChild(sharedTag);
+    }
+
+    const sizeSpan = document.createElement("span");
+    sizeSpan.className = "file-size";
+    sizeSpan.textContent = formatFileSize(f.Size);
+
+    fileInfo.appendChild(fileNameContainer);
+    if (withDate) {
+        const meta = document.createElement("div");
+        meta.className = "file-meta";
+        meta.append(sizeSpan, renderUploadDate(f.UploadedAt));
+        fileInfo.appendChild(meta);
+    } else {
         fileInfo.appendChild(sizeSpan);
+    }
 
-        const memberships = Array.isArray(f.Collections) ? f.Collections : [];
-        if (memberships.length > 0) {
-            const chips = document.createElement("div");
-            chips.className = "file-collections";
-            memberships.forEach(c => {
-                // Collections the user cannot open are still shown to the uploader, but not as links.
-                const chip = document.createElement(c.CanOpen ? "button" : "span");
-                chip.className = c.CanOpen ? "collection-chip" : "collection-chip locked";
-                chip.textContent = c.Name;
-                if (c.CanOpen) {
-                    chip.type = "button";
-                    chip.title = `Open ${c.Name}`;
-                    chip.addEventListener("click", () => selectCollection(c.Id));
-                } else {
-                    chip.title = "You can't open this collection, but your file is in it";
-                }
-                chips.appendChild(chip);
-            });
-            fileInfo.appendChild(chips);
-        }
+    const memberships = Array.isArray(f.Collections) ? f.Collections : [];
+    if (memberships.length > 0) {
+        const chips = document.createElement("div");
+        chips.className = "file-collections";
+        memberships.forEach(c => {
+            // Collections the user cannot open are still shown to the uploader, but not as links.
+            const chip = document.createElement(c.CanOpen ? "button" : "span");
+            chip.className = c.CanOpen ? "collection-chip" : "collection-chip locked";
+            chip.textContent = c.Name;
+            if (c.CanOpen) {
+                chip.type = "button";
+                chip.title = `Open ${c.Name}`;
+                chip.addEventListener("click", () => selectCollection(c.Id));
+            } else {
+                chip.title = "You can't open this collection, but your file is in it";
+            }
+            chips.appendChild(chip);
+        });
+        fileInfo.appendChild(chips);
+    }
 
-        files.set(f.Id, f);
-        const fileControls = document.createElement("div");
-        fileControls.className = "file-controls";
-        attachActionMenu(li, fileControls, `Actions for ${f.FileName}`, () => fileActions(f));
-        makeFileDraggable(li, f);
+    files.set(f.Id, f);
+    const fileControls = document.createElement("div");
+    fileControls.className = "file-controls";
+    attachActionMenu(li, fileControls, `Actions for ${f.FileName}`, () => fileActions(f));
+    makeFileDraggable(li, f);
 
-        li.appendChild(fileInfo);
-        li.appendChild(fileControls);
-        list.appendChild(li);
-    });
+    li.appendChild(fileInfo);
+    li.appendChild(fileControls);
+    return li;
+}
+
+// Files uploaded before upload dates were recorded have none: they show a dash, never "Invalid Date".
+function renderUploadDate(value) {
+    const span = document.createElement("span");
+    span.className = "file-date";
+    const date = typeof value === "string" ? new Date(value) : null;
+    if (!date || isNaN(date.getTime())) {
+        span.textContent = "—";
+        span.title = "Upload date unknown";
+    } else {
+        span.textContent = date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+        span.title = `Uploaded ${date.toLocaleString()}`;
+    }
+    return span;
 }
 
 // Only render known passive image formats. SVG and HTML may contain active content.
@@ -857,6 +893,433 @@ async function prevPage() {
     loadFiles(currentPage);
 }
 
+// ─── Search, filters and sort ─────────────────────────────────────────────────
+// GET /api/files (files API contract v1). On the main page a search or filter covers every file the user
+// can open (scope=all) and a sort alone keeps Unsorted; inside a collection the scope is always that
+// collection. Results come in pages of 50 behind a cursor ("Load more"). The state lives in the address
+// (collection, q, type, from, to, sort, order), so reloading and Back restore it.
+
+// The plain list (nothing searched, filtered or sorted) stays as it was, by the owner's decision:
+// GET /Storage/{page}, upload order (Id ascending) and the pager. Clearing everything returns to it.
+const SEARCH_DEBOUNCE_MS = 300;
+const FILE_TYPE_LABELS = { image: "Images", video: "Videos", audio: "Audio", document: "Documents",
+    spreadsheet: "Spreadsheets", presentation: "Presentations", archive: "Archives", other: "Other" };
+const SORT_DEFAULT_ORDER = { uploaded: "desc", name: "asc", size: "desc", type: "asc" };
+
+// q is normalized; types are type ids; from and to are local dates (yyyy-mm-dd), both inclusive.
+// sort "" is the default order; order "" is the sort's own default direction.
+const listQuery = { q: "", types: [], from: "", to: "", sort: "", order: "" };
+let listRequest = null;
+let nextCursor = null;
+let fileTypeCatalog = null;
+let fileTypesLoading = false;
+let searchInputVersion = 0;
+// "Custom range" stays chosen while its dates are still empty.
+let customRangeOpen = false;
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+// Starts a list request and makes any earlier one stale, so a late answer is never drawn.
+function startListRequest() {
+    listRequest?.abort();
+    listRequest = new AbortController();
+    return listRequest;
+}
+
+// The server rejects control characters, so they count as spaces here.
+function normalizeSearch(value) {
+    return String(value || "").normalize("NFC").replace(/\p{Cc}/gu, " ").replace(/\s+/g, " ").trim();
+}
+
+function listFiltersActive() {
+    return listQuery.q !== "" || listQuery.types.length > 0 || listQuery.from !== "" || listQuery.to !== "";
+}
+
+function listUsesFilesApi() {
+    return listFiltersActive() || listQuery.sort !== "";
+}
+
+function effectiveOrder() {
+    return listQuery.order || SORT_DEFAULT_ORDER[listQuery.sort || "uploaded"];
+}
+
+function toDateString(date) {
+    const pad = n => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// Local midnight at the start of a yyyy-mm-dd day, `days` later.
+function localMidnight(dateString, days = 0) {
+    const [year, month, day] = dateString.split("-").map(Number);
+    return new Date(year, month - 1, day + days);
+}
+
+function periodRange(period) {
+    const back = { today: 0, "7d": 6, "30d": 29 }[period];
+    if (back === undefined) return null;
+    const today = toDateString(new Date());
+    return { from: toDateString(localMidnight(today, -back)), to: today };
+}
+
+function periodOf(from, to) {
+    if (!from && !to) return "";
+    const preset = ["today", "7d", "30d"].find(p => { const r = periodRange(p); return r.from === from && r.to === to; });
+    return preset || "custom";
+}
+
+// Days run from local midnight to local midnight; the server gets UTC instants, the end exclusive.
+function filesApiParams(cursor) {
+    const params = new URLSearchParams();
+    if (activeCollectionId !== null) {
+        params.set("scope", "collection");
+        params.set("collectionId", String(activeCollectionId));
+    } else {
+        params.set("scope", listFiltersActive() ? "all" : "unsorted");
+    }
+    if (listQuery.q) params.set("q", listQuery.q);
+    if (listQuery.types.length > 0) params.set("type", listQuery.types.join(","));
+    if (listQuery.from) params.set("uploadedFrom", localMidnight(listQuery.from).toISOString());
+    if (listQuery.to) params.set("uploadedTo", localMidnight(listQuery.to, 1).toISOString());
+    if (listQuery.sort) {
+        params.set("sort", listQuery.sort);
+        params.set("order", effectiveOrder());
+    }
+    if (cursor) params.set("cursor", cursor);
+    return params;
+}
+
+// Items from GET /api/files are camelCase; the rest of the page works with the /Storage shape.
+function fromFilesApi(item) {
+    const memberships = Array.isArray(item.collections) ? item.collections : [];
+    return { Id: item.id, FileName: String(item.fileName ?? ""), Size: item.size, IsOwner: item.isOwner, CanDelete: item.canDelete,
+        UploadedAt: item.uploadedAt ?? null,
+        Collections: memberships.map(c => ({ Id: c.id, Name: c.name, CanOpen: c.canOpen, CanUnlink: c.canUnlink })) };
+}
+
+function showListMessage(message) {
+    const empty = document.getElementById("filesEmpty");
+    if (!empty) return;
+    empty.textContent = message;
+    setViewVisible(empty, Boolean(message));
+}
+
+function renderLoadMore(loading) {
+    const button = document.getElementById("loadMoreButton");
+    setViewVisible(document.getElementById("loadMoreRow"), listUsesFilesApi() && nextCursor !== null);
+    if (!button) return;
+    button.disabled = Boolean(loading);
+    button.textContent = loading ? "Loading…" : "Load more";
+}
+
+// Loads the first page of results, or with `append` the next one after the last cursor.
+async function loadFileResults(append = false, retried = false) {
+    const list = document.getElementById("fileList");
+    if (!list) return;
+    const request = startListRequest();
+    const cursor = append ? nextCursor : null;
+    const pager = document.getElementById("pageIndicator")?.parentElement;
+    if (pager) setViewVisible(pager, false);
+    if (append) {
+        renderLoadMore(true);
+    } else {
+        list.innerHTML = "";
+        nextCursor = null;
+        renderLoadMore(false);
+        showListMessage("");
+    }
+
+    const url = `${API_URL}/api/files?${filesApiParams(cursor)}`;
+    let response;
+    try {
+        response = await fetch(url, { method: "GET", headers: authHeaders(), signal: request.signal });
+        if (response.status === 401 && !request.signal.aborted) {
+            if (!(await refreshSession(false))) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
+            if (request.signal.aborted) return;
+            response = await fetch(url, { method: "GET", headers: authHeaders(), signal: request.signal });
+            if (response.status === 401 && !request.signal.aborted) { resetAuthState(); showAuthView("Session expired. Please sign in again.", "error"); return; }
+        }
+    } catch {
+        if (request.signal.aborted) return;
+        renderLoadMore(false);
+        showListMessage("Files could not be loaded. Please try again.");
+        return;
+    }
+    if (request.signal.aborted) return;
+
+    if (response.status === 404 && activeCollectionId !== null) {
+        // The collection was deleted or access to it was revoked: back to the main page, keeping the search.
+        leaveMissingCollection();
+        return;
+    }
+    const body = await readJsonSafe(response);
+    if (request.signal.aborted) return;
+    // A cursor from before a change of data or query: start again from the first page, once.
+    if (response.status === 400 && cursor && !retried && (body?.code === "invalid_cursor" || body?.code === "cursor_mismatch")) {
+        loadFileResults(false, true);
+        return;
+    }
+    if (!response.ok || !body || !Array.isArray(body.items)) {
+        renderLoadMore(false);
+        showListMessage(response.status === 400 ? "Invalid search." : "Files could not be loaded. Please try again.");
+        return;
+    }
+
+    body.items.forEach(item => list.appendChild(renderFileRow(fromFilesApi(item), true)));
+    nextCursor = body.hasMore === true && typeof body.nextCursor === "string" ? body.nextCursor : null;
+    renderLoadMore(false);
+    if (!append && body.items.length === 0) showListMessage(listFiltersActive() ? "No files match." : emptyListText());
+    else showListMessage("");
+}
+
+function loadMoreFiles() {
+    const button = document.getElementById("loadMoreButton");
+    if (!nextCursor || button?.disabled) return;
+    loadFileResults(true);
+}
+
+// ─── List state in the address ───
+
+function listStateSearch() {
+    const params = new URLSearchParams();
+    if (activeCollectionId !== null) params.set("collection", String(activeCollectionId));
+    if (listQuery.q) params.set("q", listQuery.q);
+    if (listQuery.types.length > 0) params.set("type", listQuery.types.join(","));
+    if (listQuery.from) params.set("from", listQuery.from);
+    if (listQuery.to) params.set("to", listQuery.to);
+    if (listQuery.sort) params.set("sort", listQuery.sort);
+    if (listQuery.sort && listQuery.order) params.set("order", listQuery.order);
+    const search = params.toString();
+    return search ? `?${search}` : "";
+}
+
+function saveListState(replace) {
+    const search = listStateSearch();
+    if (search === (window.location.search || "")) return;
+    try {
+        window.history[replace ? "replaceState" : "pushState"](null, "", search || window.location.pathname);
+    } catch { /* history unavailable */ }
+}
+
+// Reads the list state from an address; anything unknown or malformed is left out.
+function applyListState(search) {
+    const params = new URLSearchParams(search || "");
+    const value = name => (params.get(name) || "").trim();
+    const collection = value("collection");
+    activeCollectionId = /^[1-9]\d{0,9}$/.test(collection) ? parseInt(collection, 10) : null;
+    const types = value("type").split(",").map(t => t.trim());
+    const sort = value("sort");
+    const order = value("order");
+    listQuery.q = normalizeSearch(value("q")).slice(0, 200);
+    listQuery.types = Object.keys(FILE_TYPE_LABELS).filter(t => types.includes(t));
+    listQuery.from = DATE_PATTERN.test(value("from")) ? value("from") : "";
+    listQuery.to = DATE_PATTERN.test(value("to")) ? value("to") : "";
+    listQuery.sort = sort in SORT_DEFAULT_ORDER ? sort : "";
+    listQuery.order = listQuery.sort && (order === "asc" || order === "desc") && order !== SORT_DEFAULT_ORDER[listQuery.sort] ? order : "";
+    customRangeOpen = periodOf(listQuery.from, listQuery.to) === "custom";
+    currentPage = 1;
+    nextCursor = null;
+    searchInputVersion++;
+    const input = document.getElementById("fileSearchInput");
+    if (input) input.value = listQuery.q;
+    renderListControls();
+}
+
+// Applies a change to the search, filters or sort; any real change starts the list again from the top.
+function updateListQuery(changes) {
+    const before = JSON.stringify(listQuery);
+    Object.assign(listQuery, changes);
+    if (changes.sort !== undefined && changes.order === undefined) listQuery.order = "";
+    renderListControls();
+    if (JSON.stringify(listQuery) === before) return;
+    saveListState(false);
+    currentPage = 1;
+    nextCursor = null;
+    loadCurrentPage();
+}
+
+function clearListFilters() {
+    customRangeOpen = false;
+    searchInputVersion++;
+    const input = document.getElementById("fileSearchInput");
+    if (input) input.value = "";
+    const typeFilter = document.getElementById("typeFilter");
+    if (typeFilter) typeFilter.open = false;
+    updateListQuery({ q: "", types: [], from: "", to: "" });
+}
+
+// Opens a collection, or the main page for null. The sort carries over; the search and filters do not.
+function openListScope(collectionId) {
+    activeCollectionId = collectionId;
+    Object.assign(listQuery, { q: "", types: [], from: "", to: "" });
+    customRangeOpen = false;
+    searchInputVersion++;
+    const input = document.getElementById("fileSearchInput");
+    if (input) input.value = "";
+    currentPage = 1;
+    nextCursor = null;
+    renderListControls();
+    saveListState(false);
+}
+
+// The open collection was deleted or access to it was revoked: back to the main page, keeping the search.
+function leaveMissingCollection() {
+    activeCollectionId = null;
+    currentPage = 1;
+    nextCursor = null;
+    renderCollections();
+    saveListState(true);
+    loadCurrentPage();
+}
+
+function typeLabel(type) {
+    return FILE_TYPE_LABELS[type] || type.charAt(0).toUpperCase() + type.slice(1);
+}
+
+function renderListControls() {
+    const typeSummary = document.getElementById("typeFilterSummary");
+    if (typeSummary) {
+        typeSummary.textContent = listQuery.types.length === 0 ? "All types"
+            : listQuery.types.length === 1 ? typeLabel(listQuery.types[0]) : `${listQuery.types.length} types`;
+    }
+    document.getElementById("typeFilterOptions")?.querySelectorAll("input").forEach(box => {
+        box.checked = listQuery.types.includes(box.value);
+    });
+    const period = customRangeOpen ? "custom" : periodOf(listQuery.from, listQuery.to);
+    const periodSelect = document.getElementById("periodSelect");
+    if (periodSelect) periodSelect.value = period;
+    setViewVisible(document.getElementById("customRange"), period === "custom");
+    const fromInput = document.getElementById("fromDateInput");
+    const toInput = document.getElementById("toDateInput");
+    if (fromInput) { fromInput.value = listQuery.from; fromInput.max = listQuery.to; }
+    if (toInput) { toInput.value = listQuery.to; toInput.min = listQuery.from; }
+
+    const sortSelect = document.getElementById("sortSelect");
+    if (sortSelect) sortSelect.value = listQuery.sort;
+    const orderButton = document.getElementById("sortOrderButton");
+    if (orderButton) {
+        const ascending = effectiveOrder() === "asc";
+        orderButton.disabled = listQuery.sort === "";
+        orderButton.dataset.order = listQuery.sort ? effectiveOrder() : "";
+        const label = listQuery.sort === "" ? "Sort direction" : ascending ? "Ascending, switch to descending" : "Descending, switch to ascending";
+        orderButton.setAttribute("aria-label", label);
+        orderButton.title = label;
+    }
+    renderSearchSummary();
+}
+
+function renderSearchSummary() {
+    const active = listFiltersActive();
+    setViewVisible(document.getElementById("searchSummary"), active);
+    const text = document.getElementById("searchSummaryText");
+    if (!text) return;
+    const collection = activeCollection();
+    text.textContent = !active ? ""
+        : activeCollectionId === null ? "Search results in all your files"
+        : `Search results in ${collection ? collection.name : "this collection"}`;
+}
+
+// The type choices come from the server, the first time the filter is opened.
+async function loadFileTypes() {
+    if (fileTypeCatalog || fileTypesLoading) return;
+    const panel = document.getElementById("typeFilterOptions");
+    fileTypesLoading = true;
+    if (panel) panel.textContent = "Loading…";
+    const response = await sendJson("GET", "/api/files/types");
+    fileTypesLoading = false;
+    const data = response && response.ok ? await readJsonSafe(response) : null;
+    if (!data || !Array.isArray(data.categories)) {
+        if (panel) panel.textContent = "File types could not be loaded.";
+        return;
+    }
+    fileTypeCatalog = data.categories.filter(c => c && typeof c.type === "string");
+    renderTypeOptions();
+}
+
+function renderTypeOptions() {
+    const panel = document.getElementById("typeFilterOptions");
+    if (!panel || !fileTypeCatalog) return;
+    panel.replaceChildren();
+    fileTypeCatalog.forEach(category => {
+        const field = document.createElement("label");
+        field.className = "checkbox-field";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.value = category.type;
+        box.checked = listQuery.types.includes(category.type);
+        box.addEventListener("change", () => {
+            const chosen = Array.from(panel.querySelectorAll("input")).filter(b => b.checked).map(b => b.value);
+            updateListQuery({ types: fileTypeCatalog.map(c => c.type).filter(t => chosen.includes(t)) });
+        });
+        const text = document.createElement("span");
+        text.textContent = typeLabel(category.type);
+        const extensions = Array.isArray(category.extensions) ? category.extensions : [];
+        if (extensions.length > 0) field.title = extensions.map(e => `.${e}`).join(" ");
+        field.append(box, text);
+        panel.appendChild(field);
+    });
+}
+
+function setupListControls() {
+    const input = document.getElementById("fileSearchInput");
+    input?.addEventListener("input", () => {
+        const version = ++searchInputVersion;
+        setTimeout(() => {
+            if (version === searchInputVersion) updateListQuery({ q: normalizeSearch(input.value) });
+        }, SEARCH_DEBOUNCE_MS);
+    });
+    input?.addEventListener("keydown", e => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        searchInputVersion++;
+        updateListQuery({ q: normalizeSearch(input.value) });
+    });
+
+    const typeFilter = document.getElementById("typeFilter");
+    typeFilter?.addEventListener("toggle", () => { if (typeFilter.open) loadFileTypes(); });
+    // The type list closes on a click outside it or on Escape, like the action menus.
+    document.addEventListener("click", e => {
+        if (typeFilter?.open && !typeFilter.contains(e.target)) typeFilter.open = false;
+    });
+    document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && typeFilter?.open) { typeFilter.open = false; typeFilter.querySelector("summary")?.focus(); }
+    });
+
+    document.getElementById("periodSelect")?.addEventListener("change", e => {
+        const period = e.target.value;
+        customRangeOpen = period === "custom";
+        if (customRangeOpen) {
+            renderListControls();
+            document.getElementById("fromDateInput")?.focus();
+            return;
+        }
+        updateListQuery(periodRange(period) || { from: "", to: "" });
+    });
+    const readDates = () => {
+        const from = document.getElementById("fromDateInput").value;
+        const to = document.getElementById("toDateInput").value;
+        updateListQuery({ from: DATE_PATTERN.test(from) ? from : "", to: DATE_PATTERN.test(to) ? to : "" });
+    };
+    document.getElementById("fromDateInput")?.addEventListener("change", readDates);
+    document.getElementById("toDateInput")?.addEventListener("change", readDates);
+
+    document.getElementById("sortSelect")?.addEventListener("change", e => updateListQuery({ sort: e.target.value }));
+    document.getElementById("sortOrderButton")?.addEventListener("click", () => {
+        if (!listQuery.sort) return;
+        const next = effectiveOrder() === "asc" ? "desc" : "asc";
+        updateListQuery({ order: next === SORT_DEFAULT_ORDER[listQuery.sort] ? "" : next });
+    });
+    document.getElementById("clearFiltersButton")?.addEventListener("click", clearListFilters);
+    document.getElementById("loadMoreButton")?.addEventListener("click", loadMoreFiles);
+
+    window.addEventListener("popstate", () => {
+        const previous = activeCollectionId;
+        applyListState(window.location.search);
+        if (activeCollectionId !== null && activeCollectionId !== previous) markCollectionSeen(activeCollectionId);
+        renderCollections();
+        if (appContainer && !appContainer.classList.contains("view-hidden")) loadCurrentPage();
+    });
+}
+
 // ─── Collections ──────────────────────────────────────────────────────────────
 
 function activeCollection() {
@@ -934,9 +1397,8 @@ async function loadCollections() {
     updateSeenCounts();
     if (activeCollectionId !== null && !activeCollection()) {
         // Deleted, or access revoked, since it was opened.
-        activeCollectionId = null;
-        currentPage = 1;
-        loadCurrentPage();
+        leaveMissingCollection();
+        return;
     }
     renderCollections();
 }
@@ -1019,12 +1481,12 @@ function renderCollections() {
     // Uploading into a collection needs the add right on it.
     setViewVisible(dropZone, active === null || active.canAdd);
     renderStorageUsage();
+    renderSearchSummary();
 }
 
 async function selectCollection(collectionId) {
     if (!(await ensureAuthenticatedForAction())) return;
-    activeCollectionId = collectionId;
-    currentPage = 1;
+    openListScope(collectionId);
     if (collectionId !== null) markCollectionSeen(collectionId);
     renderCollections();
     loadCurrentPage();
@@ -1065,8 +1527,7 @@ async function saveCollectionName() {
     if (!target) {
         const created = await readJsonSafe(response);
         if (created && typeof created.id === "number") {
-            activeCollectionId = created.id;
-            currentPage = 1;
+            openListScope(created.id);
             loadCurrentPage();
         }
     }
@@ -1095,6 +1556,7 @@ async function deleteCollection(active) {
     if (activeCollectionId === active.id) {
         activeCollectionId = null;
         currentPage = 1;
+        saveListState(true);
     }
     reloadAll();
 }
@@ -1749,9 +2211,12 @@ async function initializeApplication() {
     setupUploadLinkEvents();
     setupCollectionEvents();
     setupActionMenuEvents();
+    setupListControls();
+    applyListState(window.location.search);
+    saveListState(true);
     await bootstrapAuthGate();
     if (authContainer && authContainer.classList.contains("view-hidden")) {
-        loadFiles(currentPage);
+        loadCurrentPage();
         loadCollections();
     }
 }
