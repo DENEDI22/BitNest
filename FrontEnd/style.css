@@ -356,6 +356,8 @@ input[type="text"],
 input[type="password"],
 input[type="number"],
 input[type="datetime-local"],
+input[type="search"],
+input[type="date"],
 select {
     width: 100%;
     min-height: 42px;
@@ -757,6 +759,157 @@ input[type="checkbox"] {
     padding: 28px 12px;
     color: var(--muted);
     text-align: center;
+}
+
+.load-more {
+    display: flex;
+    justify-content: center;
+    margin-top: 16px;
+}
+
+/* ─── Search, filters and sort ──────────────────────────────────────────── */
+
+.file-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 18px;
+}
+
+.file-toolbar .toolbar-search {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+
+.file-toolbar select {
+    width: auto;
+}
+
+.sort-control {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+.sort-control .icon-btn {
+    min-height: 42px;
+    width: 38px;
+}
+
+.sort-control .icon-btn svg {
+    transition: transform 120ms ease;
+}
+
+.sort-control .icon-btn[data-order="asc"] svg {
+    transform: rotate(180deg);
+}
+
+.type-filter {
+    position: relative;
+}
+
+.type-filter summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 0 12px;
+    border: 1px solid rgba(200, 255, 230, 0.16);
+    border-radius: var(--radius-s);
+    background: rgba(0, 0, 0, 0.28);
+    white-space: nowrap;
+    cursor: pointer;
+    list-style: none;
+}
+
+.type-filter summary::-webkit-details-marker {
+    display: none;
+}
+
+.type-filter summary::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin-top: -3px;
+    border-right: 1.5px solid var(--muted);
+    border-bottom: 1.5px solid var(--muted);
+    transform: rotate(45deg);
+}
+
+.type-filter[open] summary {
+    border-color: rgba(58, 254, 192, 0.4);
+}
+
+.type-filter-panel {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 6px);
+    left: 0;
+    display: grid;
+    gap: 4px;
+    min-width: 200px;
+    padding: 10px 12px;
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--radius-s);
+    background: var(--pine);
+    color: var(--muted);
+    font-size: var(--step--1);
+    box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.7);
+}
+
+.type-filter-panel .checkbox-field {
+    min-height: 32px;
+    color: var(--text);
+    font-size: var(--step-0);
+}
+
+.date-range {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-basis: 100%;
+}
+
+.date-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: var(--step--1);
+}
+
+.date-field input {
+    width: auto;
+}
+
+.search-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-top: 12px;
+    color: var(--muted);
+    font-size: var(--step--1);
+}
+
+.search-summary button {
+    min-height: 32px;
+    padding: 0 12px;
+    font-size: var(--step--1);
+}
+
+.file-meta {
+    display: grid;
+    justify-items: end;
+    gap: 2px;
+}
+
+.file-date {
+    color: var(--muted);
+    font-size: 0.75rem;
+    white-space: nowrap;
 }
 
 .pager {
@@ -1543,6 +1696,36 @@ input[type="checkbox"] {
         grid-template-columns: minmax(0, 1fr) auto;
     }
 
+    .file-toolbar .toolbar-search {
+        flex-basis: 100%;
+    }
+
+    .file-toolbar .type-filter,
+    .file-toolbar #periodSelect {
+        flex: 1 1 0;
+    }
+
+    .file-toolbar #periodSelect {
+        min-width: 0;
+    }
+
+    .sort-control {
+        flex: 1 1 100%;
+    }
+
+    .sort-control select {
+        flex: 1;
+    }
+
+    .date-field {
+        flex: 1 1 140px;
+    }
+
+    .date-field input {
+        flex: 1;
+        min-width: 0;
+    }
+
     .admin-user-actions {
         justify-content: flex-start;
     }
@@ -1670,5 +1853,6 @@ input[type="checkbox"] {
     .preview-panel .preview-body img { max-height: calc(100vh - 240px); }
     .files-card { min-width: 0; }
     .files-card .file-info { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+    .files-card .file-meta { justify-items: start; grid-auto-flow: column; justify-content: start; gap: 12px; }
     .files-card .files-header { flex-wrap: wrap; }
 }
