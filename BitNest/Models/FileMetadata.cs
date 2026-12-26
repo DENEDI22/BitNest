@@ -13,6 +13,9 @@ public class FileMetadata
     /// For guest uploads through an upload slot this is the slot's creator.</summary>
     public int? OwnerUserId { get; set; }
     public Guid? IncomingUploadId { get; set; }
+    /// <summary>When the file was stored, set by <see cref="Services.StorageService.UploadFile"/>. Null for files
+    /// uploaded before the column existed: their upload time is unknown and must not be guessed.</summary>
+    public DateTime? UploadedAt { get; set; }
 
     public List<CollectionFile> Collections { get; set; } = [];
     public User? OwnerUser { get; set; }
